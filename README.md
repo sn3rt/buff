@@ -2,7 +2,7 @@
 
 A fast, Rust-based animated `clear` command that captures your live terminal screen and pulls all ASCII text, styling, and Nerd Font / Unicode icons upward in a fading Matrix-style dissolve before clearing the screen.
 
-Supports **Kitty**, **tmux**, and **[hexe](https://github.com/termworks/hexe)** with automatic nesting-aware detection (`hexe` → `tmux` → `kitty` → fallback) and **Hexe-style Lua configuration** built for theme generators.
+Supports **Kitty**, **tmux**, and **[hexe](https://github.com/termworks/hexe)** with automatic nesting-aware detection (`hexe` → `tmux` → `kitty` → fallback).
 
 ## Features
 
