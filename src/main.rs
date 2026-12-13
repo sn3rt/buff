@@ -1,3 +1,6 @@
+mod color;
+mod config;
+
 fn main() {
-    println!("buff initializing");
+    let _ = config::load_config(None);
 }
