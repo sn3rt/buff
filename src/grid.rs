@@ -45,7 +45,10 @@ pub fn parse_vt(
     }
 
     let normalized = normalize_captured_vt(raw_vt);
-    let mut parser = vt100::Parser::new(rows, cols, 0);
+    // `vt100` panics on 1-row or 1-column screens when scrolling or placing wide chars.
+    let parse_rows = rows.max(2);
+    let parse_cols = cols.max(2);
+    let mut parser = vt100::Parser::new(parse_rows, parse_cols, 0);
     parser.process(normalized.as_bytes());
     let screen = parser.screen();
 
@@ -94,16 +97,18 @@ pub fn parse_vt(
                     UnicodeWidthStr::width(glyph.as_str()).clamp(1, 2) as u8
                 };
 
-                cells.push(GridCell {
-                    col,
-                    row,
-                    glyph,
-                    width,
-                    fg,
-                    bg: effective_bg,
-                    bold: cell.bold(),
-                    italic: cell.italic(),
-                });
+                if col.saturating_add(width as u16) <= cols {
+                    cells.push(GridCell {
+                        col,
+                        row,
+                        glyph,
+                        width,
+                        fg,
+                        bg: effective_bg,
+                        bold: cell.bold(),
+                        italic: cell.italic(),
+                    });
+                }
 
                 col = col.saturating_add(width as u16);
             } else {
