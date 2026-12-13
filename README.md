@@ -12,7 +12,7 @@ Supports **Kitty**, **tmux**, and **[hexe](https://github.com/termworks/hexe)** 
   - **Kitty**: direct Unix socket (`$KITTY_LISTEN_ON`) or `kitten @ get-text --self --ansi --extent screen`.
   - **Fallback**: graceful synthetic sweep or instant clear when remote capture is unavailable.
 - **Upward Matrix pull & dissolve**: staggered vertical column streams, smooth ease-out fade into your terminal background, fading wake trails, and clean wide-icon/emoji dissolution.
-- **Hexe-style Lua configuration**: `~/.config/buff/init.lua` with `require("theme")` support so your theme generator can write `~/.config/buff/theme.lua` independently.
+- **Lua configuration**: `~/.config/buff/init.lua` with `require("theme")` support so your theme generator can write `~/.config/buff/theme.lua` independently.
 - **Scrollback as backup**: preserves scrollback by default (`keep_scrollback = true`); pass `-S` / `--clear-scrollback` (or set `buff.clear.keep_scrollback = false`) to wipe scrollback too.
 - **Instant skip**: press any key mid-animation to jump straight to the cleared screen.
 
