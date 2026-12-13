@@ -30,9 +30,10 @@ pub fn capture(env: &TermEnv) -> Result<CaptureOutput, String> {
         if let Some(listen) = env.kitty_listen_on.as_deref() {
             if let Some(sock_path) = listen.strip_prefix("unix:") {
                 if !sock_path.starts_with('@') {
-                    if let Ok(vt) =
-                        capture_via_unix_socket(Path::new(sock_path), env.kitty_window_id.as_deref())
-                    {
+                    if let Ok(vt) = capture_via_unix_socket(
+                        Path::new(sock_path),
+                        env.kitty_window_id.as_deref(),
+                    ) {
                         return Ok(CaptureOutput {
                             backend: DetectedBackend::Kitty,
                             raw_vt: vt,

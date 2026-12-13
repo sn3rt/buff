@@ -76,16 +76,6 @@ impl Rgb {
         }
     }
 
-    /// Scale RGB channels by `factor`, clamping to `[0, 255]`.
-    pub fn scale(self, factor: f32) -> Rgb {
-        let f = factor.max(0.0);
-        Rgb {
-            r: ((self.r as f32) * f).round().clamp(0.0, 255.0) as u8,
-            g: ((self.g as f32) * f).round().clamp(0.0, 255.0) as u8,
-            b: ((self.b as f32) * f).round().clamp(0.0, 255.0) as u8,
-        }
-    }
-
     /// Perceived Euclidean distance squared to another color.
     pub fn dist_sq(self, other: Rgb) -> u32 {
         let dr = self.r as i32 - other.r as i32;
@@ -294,9 +284,15 @@ mod tests {
 
     #[test]
     fn hex_parsing_handles_short_and_long_forms() {
-        assert_eq!(Rgb::from_hex("#1e1e2e").unwrap(), Rgb::new(0x1e, 0x1e, 0x2e));
+        assert_eq!(
+            Rgb::from_hex("#1e1e2e").unwrap(),
+            Rgb::new(0x1e, 0x1e, 0x2e)
+        );
         assert_eq!(Rgb::from_hex("#0f8").unwrap(), Rgb::new(0x00, 0xff, 0x88));
-        assert_eq!(Rgb::from_hex("  #AABBCC ").unwrap(), Rgb::new(0xaa, 0xbb, 0xcc));
+        assert_eq!(
+            Rgb::from_hex("  #AABBCC ").unwrap(),
+            Rgb::new(0xaa, 0xbb, 0xcc)
+        );
         assert!(Rgb::from_hex("1e1e2e").is_err());
         assert!(Rgb::from_hex("#12345").is_err());
         assert!(Rgb::from_hex("#zzzzzz").is_err());

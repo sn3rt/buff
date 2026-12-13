@@ -5,9 +5,7 @@ pub fn demo_vt_screen(cols: u16, rows: u16) -> String {
     let bar = "─".repeat(width.saturating_sub(2));
     let lines = [
         format!("\x1b[1;36m╭{bar}╮\x1b[0m"),
-        format!(
-            "\x1b[1;36m│\x1b[0m \x1b[1;32m\u{f120} buff\x1b[0m  \x1b[35m\u{e0a0} main\x1b[0m  \x1b[33m★ Matrix-upward dissolve demo\x1b[0m  \x1b[90m60 FPS\x1b[0m"
-        ),
+        "\x1b[1;36m│\x1b[0m \x1b[1;32m\u{f120} buff\x1b[0m  \x1b[35m\u{e0a0} main\x1b[0m  \x1b[33m★ Matrix-upward dissolve demo\x1b[0m  \x1b[90m60 FPS\x1b[0m".to_string(),
         format!("\x1b[1;36m╰{bar}╯\x1b[0m"),
         String::new(),
         "\x1b[1;34m~/Projects/buff\x1b[0m \x1b[32m❯\x1b[0m \x1b[37mcargo test --release\x1b[0m".to_string(),

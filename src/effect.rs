@@ -132,12 +132,7 @@ pub struct MatrixUpwardEffect {
 const FADE_GLYPHS: [char; 4] = ['▓', '▒', '░', '·'];
 
 impl MatrixUpwardEffect {
-    pub fn new(
-        grid: ScreenGrid,
-        theme: ResolvedTheme,
-        anim: &AnimationConfig,
-        seed: u64,
-    ) -> Self {
+    pub fn new(grid: ScreenGrid, theme: ResolvedTheme, anim: &AnimationConfig, seed: u64) -> Self {
         let cols = grid.cols;
         let rows = grid.rows;
         let mut rng = XorShift64::new(seed ^ ((cols as u64) << 16) ^ (rows as u64) ^ 0x517c_c1b7);
@@ -391,7 +386,11 @@ struct XorShift64(u64);
 
 impl XorShift64 {
     fn new(seed: u64) -> Self {
-        Self(if seed == 0 { 0xdead_beef_cafe_babe } else { seed })
+        Self(if seed == 0 {
+            0xdead_beef_cafe_babe
+        } else {
+            seed
+        })
     }
 
     fn next_u64(&mut self) -> u64 {
@@ -453,12 +452,16 @@ mod tests {
                 Rgb::BLACK,
                 &AnsiPalette::default(),
             );
-            let mut colors = ColorsConfig::default();
-            colors.tint = None;
+            let colors = ColorsConfig {
+                tint: None,
+                ..Default::default()
+            };
             let theme = ResolvedTheme::from_config(&colors, None, None);
-            let mut anim = AnimationConfig::default();
-            anim.glitch = false;
-            anim.trail_length = 0;
+            let anim = AnimationConfig {
+                glitch: false,
+                trail_length: 0,
+                ..Default::default()
+            };
 
             let effect = MatrixUpwardEffect::new(grid, theme, &anim, 7);
             for step in 0..=20 {

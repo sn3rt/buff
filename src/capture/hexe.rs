@@ -102,7 +102,11 @@ pub fn capture_via_socket(sock_path: &Path) -> Result<String, String> {
 
 fn capture_via_cli() -> Result<String, String> {
     let output = Command::new("hexe")
-        .args(["api", "screen_text", r#"{"format":"vt","max_bytes":1048576}"#])
+        .args([
+            "api",
+            "screen_text",
+            r#"{"format":"vt","max_bytes":1048576}"#,
+        ])
         .output()
         .map_err(|e| format!("failed to run `hexe api`: {e}"))?;
 

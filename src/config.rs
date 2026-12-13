@@ -215,11 +215,15 @@ fn eval_lua_config(source: &str, paths: &ConfigPaths) -> Result<Config, String> 
     let capture_store = lua.create_table().map_err(fmt_lua_err)?;
     let setup_slot = lua.create_table().map_err(fmt_lua_err)?;
 
-    store.set("colors", colors_store.clone()).map_err(fmt_lua_err)?;
+    store
+        .set("colors", colors_store.clone())
+        .map_err(fmt_lua_err)?;
     store
         .set("animation", animation_store.clone())
         .map_err(fmt_lua_err)?;
-    store.set("clear", clear_store.clone()).map_err(fmt_lua_err)?;
+    store
+        .set("clear", clear_store.clone())
+        .map_err(fmt_lua_err)?;
     store
         .set("capture", capture_store.clone())
         .map_err(fmt_lua_err)?;
@@ -279,9 +283,7 @@ fn configure_package_path(lua: &Lua, paths: &ConfigPaths) -> Result<(), String> 
     let existing: String = package.get("path").unwrap_or_default();
     let dir = paths.config_dir.to_string_lossy();
     let lua_dir = paths.lua_dir.to_string_lossy();
-    let mut new_path = format!(
-        "{dir}/?.lua;{dir}/?/init.lua;{lua_dir}/?.lua;{lua_dir}/?/init.lua"
-    );
+    let mut new_path = format!("{dir}/?.lua;{dir}/?/init.lua;{lua_dir}/?.lua;{lua_dir}/?/init.lua");
     if !existing.is_empty() {
         new_path.push(';');
         new_path.push_str(&existing);
@@ -302,7 +304,15 @@ fn build_buff_module(
         lua,
         "colors",
         colors_store.clone(),
-        &["bg", "fg", "tint", "trail", "head", "tint_strength", "palette"],
+        &[
+            "bg",
+            "fg",
+            "tint",
+            "trail",
+            "head",
+            "tint_strength",
+            "palette",
+        ],
     )?;
     let animation_proxy = make_section_proxy(
         lua,
@@ -353,21 +363,23 @@ fn build_buff_module(
     let sections_get = sections.clone();
     mt.set(
         MetaMethod::Index.name(),
-        lua.create_function(move |_, (_tbl, key): (Table, String)| -> mlua::Result<Value> {
-            if key == "__is_buff_module" {
-                return Ok(Value::Boolean(true));
-            }
-            if key == "setup" {
-                return Ok(Value::Function(setup_fn.clone()));
-            }
-            let v: Value = sections_get.get(key.as_str())?;
-            if v.is_nil() {
-                return Err(mlua::Error::RuntimeError(format!(
-                    "config error: unknown section 'buff.{key}'"
-                )));
-            }
-            Ok(v)
-        })
+        lua.create_function(
+            move |_, (_tbl, key): (Table, String)| -> mlua::Result<Value> {
+                if key == "__is_buff_module" {
+                    return Ok(Value::Boolean(true));
+                }
+                if key == "setup" {
+                    return Ok(Value::Function(setup_fn.clone()));
+                }
+                let v: Value = sections_get.get(key.as_str())?;
+                if v.is_nil() {
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "config error: unknown section 'buff.{key}'"
+                    )));
+                }
+                Ok(v)
+            },
+        )
         .map_err(fmt_lua_err)?,
     )
     .map_err(fmt_lua_err)?;
@@ -415,14 +427,16 @@ fn make_section_proxy(
     let store_get = store.clone();
     mt.set(
         MetaMethod::Index.name(),
-        lua.create_function(move |_, (_tbl, key): (Table, String)| -> mlua::Result<Value> {
-            if !allowed.contains(&key.as_str()) {
-                return Err(mlua::Error::RuntimeError(format!(
-                    "config error: unknown key '{section}.{key}'"
-                )));
-            }
-            store_get.get(key)
-        })
+        lua.create_function(
+            move |_, (_tbl, key): (Table, String)| -> mlua::Result<Value> {
+                if !allowed.contains(&key.as_str()) {
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "config error: unknown key '{section}.{key}'"
+                    )));
+                }
+                store_get.get(key)
+            },
+        )
         .map_err(fmt_lua_err)?,
     )
     .map_err(fmt_lua_err)?;

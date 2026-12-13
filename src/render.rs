@@ -1,0 +1,273 @@
+use std::io::{self, Write};
+use std::time::{Duration, Instant};
+
+use crossterm::event::{self, Event, KeyEventKind};
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+
+use crate::color::Rgb;
+use crate::effect::{FrameBuffer, MatrixUpwardEffect};
+
+#[derive(Debug, Clone, Copy)]
+pub struct ClearOptions {
+    pub keep_scrollback: bool,
+    pub clear_kitty_images: bool,
+    pub is_native_kitty: bool,
+    /// When true (e.g. `buff demo`), restores the user's original screen instead of clearing it.
+    pub restore_only: bool,
+}
+
+/// RAII terminal guard that guarantees raw mode, alt screen, wrap, and cursor are always restored.
+struct TerminalGuard {
+    finished: bool,
+}
+
+impl TerminalGuard {
+    fn enter() -> io::Result<Self> {
+        enable_raw_mode()?;
+        let mut out = io::stdout().lock();
+        out.write_all(b"\x1b[?2026h\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?2026l")?;
+        out.flush()?;
+        Ok(Self { finished: false })
+    }
+
+    fn finish(mut self, opts: ClearOptions) -> io::Result<()> {
+        self.finished = true;
+        let mut buf = Vec::with_capacity(128);
+        buf.extend_from_slice(b"\x1b[?2026h\x1b[0m\x1b[?1049l");
+
+        if !opts.restore_only {
+            buf.extend_from_slice(b"\x1b[2J");
+            if !opts.keep_scrollback {
+                buf.extend_from_slice(b"\x1b[3J");
+            }
+            buf.extend_from_slice(b"\x1b[H");
+            if opts.clear_kitty_images && opts.is_native_kitty {
+                buf.extend_from_slice(b"\x1b_Ga=d,d=A\x1b\\");
+            }
+        }
+
+        buf.extend_from_slice(b"\x1b[?7h\x1b[?25h\x1b[?2026l");
+
+        let mut out = io::stdout().lock();
+        out.write_all(&buf)?;
+        out.flush()?;
+        let _ = disable_raw_mode();
+        Ok(())
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            let mut out = io::stdout().lock();
+            let _ = out.write_all(b"\x1b[0m\x1b[?1049l\x1b[?7h\x1b[?25h\x1b[?2026l");
+            let _ = out.flush();
+            let _ = disable_raw_mode();
+        }
+    }
+}
+
+/// Emit a direct terminal clear without entering the alternate screen (used for empty screens,
+/// non-TTY stdout, or when animation is skipped).
+pub fn clear_direct(opts: ClearOptions) -> io::Result<()> {
+    if opts.restore_only {
+        return Ok(());
+    }
+    let mut buf = Vec::with_capacity(64);
+    buf.extend_from_slice(b"\x1b[2J");
+    if !opts.keep_scrollback {
+        buf.extend_from_slice(b"\x1b[3J");
+    }
+    buf.extend_from_slice(b"\x1b[H");
+    if opts.clear_kitty_images && opts.is_native_kitty {
+        buf.extend_from_slice(b"\x1b_Ga=d,d=A\x1b\\");
+    }
+    let mut out = io::stdout().lock();
+    out.write_all(&buf)?;
+    out.flush()
+}
+
+/// Play the upward Matrix dissolve animation at `fps` over `duration_ms`, then perform an atomic
+/// flicker-free clear handoff. Any keypress skips straight to the clear.
+pub fn run_animation(
+    effect: &MatrixUpwardEffect,
+    duration_ms: u64,
+    fps: u32,
+    opts: ClearOptions,
+) -> io::Result<()> {
+    let guard = TerminalGuard::enter()?;
+
+    let duration = Duration::from_millis(duration_ms.max(50));
+    let frame_step = Duration::from_secs_f64(1.0 / (fps.max(10) as f64));
+    let start = Instant::now();
+
+    let mut frame_buf = Vec::with_capacity(64 * 1024);
+
+    // Render Frame 0 immediately so the transition onto alt-screen is visually seamless.
+    let f0 = effect.sample(0.0);
+    encode_frame(&f0, &mut frame_buf);
+    {
+        let mut out = io::stdout().lock();
+        out.write_all(&frame_buf)?;
+        out.flush()?;
+    }
+
+    let mut next_tick = start + frame_step;
+
+    loop {
+        let now = Instant::now();
+        if now < next_tick {
+            let wait = next_tick - now;
+            if should_abort_on_event(wait) {
+                break;
+            }
+        } else if should_abort_on_event(Duration::ZERO) {
+            break;
+        }
+
+        let elapsed = Instant::now().saturating_duration_since(start);
+        let t = (elapsed.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0);
+
+        let frame = effect.sample(t);
+        encode_frame(&frame, &mut frame_buf);
+        {
+            let mut out = io::stdout().lock();
+            out.write_all(&frame_buf)?;
+            out.flush()?;
+        }
+
+        if t >= 1.0 || frame.is_empty() {
+            break;
+        }
+
+        next_tick += frame_step;
+        let after = Instant::now();
+        if next_tick < after {
+            next_tick = after;
+        }
+    }
+
+    guard.finish(opts)
+}
+
+fn should_abort_on_event(timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let now = Instant::now();
+        let remaining = deadline.saturating_duration_since(now);
+        match event::poll(remaining) {
+            Ok(true) => match event::read() {
+                Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => return true,
+                Ok(Event::Resize(_, _)) => return true,
+                Ok(_) => {
+                    if Instant::now() >= deadline {
+                        return false;
+                    }
+                }
+                Err(_) => return false,
+            },
+            _ => return false,
+        }
+    }
+}
+
+/// Encode a `FrameBuffer` into a single Mode-2026 synchronized ANSI byte stream.
+pub fn encode_frame(frame: &FrameBuffer, out: &mut Vec<u8>) {
+    out.clear();
+    // Begin Synchronized Output, reset SGR, clear alt-screen.
+    out.extend_from_slice(b"\x1b[?2026h\x1b[0m\x1b[H\x1b[2J");
+
+    let mut cur_fg: Option<Rgb> = None;
+    let mut cur_bg: Option<Rgb> = None;
+    let mut cur_bold = false;
+    let mut cur_italic = false;
+    let mut cursor_row: Option<u16> = None;
+    let mut cursor_col: Option<u16> = None;
+
+    let cols = frame.cols as usize;
+    for row in 0..frame.rows {
+        let row_offset = row as usize * cols;
+        let mut col = 0u16;
+        while col < frame.cols {
+            let Some(cell) = &frame.cells[row_offset + col as usize] else {
+                col += 1;
+                continue;
+            };
+
+            if cursor_row != Some(row) || cursor_col != Some(col) {
+                let _ = write!(out, "\x1b[{};{}H", row + 1, col + 1);
+            }
+
+            if cell.bold != cur_bold || cell.italic != cur_italic {
+                out.extend_from_slice(b"\x1b[0m");
+                if cell.bold {
+                    out.extend_from_slice(b"\x1b[1m");
+                }
+                if cell.italic {
+                    out.extend_from_slice(b"\x1b[3m");
+                }
+                cur_bold = cell.bold;
+                cur_italic = cell.italic;
+                cur_fg = None;
+                cur_bg = None;
+            }
+
+            if cur_fg != Some(cell.fg) {
+                let _ = write!(out, "\x1b[38;2;{};{};{}m", cell.fg.r, cell.fg.g, cell.fg.b);
+                cur_fg = Some(cell.fg);
+            }
+
+            if cur_bg != cell.bg {
+                match cell.bg {
+                    Some(bg) => {
+                        let _ = write!(out, "\x1b[48;2;{};{};{}m", bg.r, bg.g, bg.b);
+                    }
+                    None => {
+                        out.extend_from_slice(b"\x1b[49m");
+                    }
+                }
+                cur_bg = cell.bg;
+            }
+
+            out.extend_from_slice(cell.glyph.as_bytes());
+            let step = cell.width.max(1) as u16;
+            cursor_row = Some(row);
+            cursor_col = Some(col.saturating_add(step));
+            col = col.saturating_add(step);
+        }
+    }
+
+    // Reset attributes and close Synchronized Output.
+    out.extend_from_slice(b"\x1b[0m\x1b[?2026l");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::color::AnsiPalette;
+    use crate::config::{AnimationConfig, ColorsConfig};
+    use crate::effect::ResolvedTheme;
+    use crate::grid::parse_vt;
+
+    #[test]
+    fn encode_frame_wraps_in_mode_2026_sync_and_contains_glyphs() {
+        let grid = parse_vt(
+            "Hi!",
+            10,
+            2,
+            Rgb::WHITE,
+            Rgb::BLACK,
+            &AnsiPalette::default(),
+        );
+        let theme = ResolvedTheme::from_config(&ColorsConfig::default(), None, None);
+        let effect = MatrixUpwardEffect::new(grid, theme, &AnimationConfig::default(), 1);
+        let f0 = effect.sample(0.0);
+
+        let mut buf = Vec::new();
+        encode_frame(&f0, &mut buf);
+        let s = String::from_utf8(buf).unwrap();
+        assert!(s.starts_with("\x1b[?2026h"));
+        assert!(s.ends_with("\x1b[?2026l"));
+        assert!(s.contains("Hi!"));
+    }
+}
