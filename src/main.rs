@@ -242,7 +242,7 @@ fn run_doctor(opts: &RunOptions) -> ExitCode {
     if loaded.hooks.is_empty() {
         println!("hooks:        none registered");
         println!(
-            "hint:         copy examples/hooks/{{hexe,tmux,forn,kitty}}.lua into {}/hooks/ and require() them in init.lua",
+            "hint:         copy examples/hooks/{{krax,hexe,tmux,forn,kitty}}.lua into {}/hooks/ and require() them in init.lua",
             loaded.paths.config_dir.display()
         );
         return ExitCode::SUCCESS;

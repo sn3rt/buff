@@ -952,7 +952,7 @@ mod tests {
     }
 
     #[test]
-    fn examples_init_registers_all_four_hooks_in_innermost_order() {
+    fn examples_init_registers_all_hooks_in_innermost_order() {
         let loaded = load_config(Some(&examples_init())).unwrap();
         let names: Vec<&str> = loaded
             .hooks
@@ -960,8 +960,63 @@ mod tests {
             .iter()
             .map(|h| h.name.as_str())
             .collect();
-        assert_eq!(names, vec!["hexe", "tmux", "forn", "kitty"]);
-        assert!(loaded.hooks.summaries()[3].has_post_clear);
+        assert_eq!(names, vec!["krax", "hexe", "tmux", "forn", "kitty"]);
+        let kitty = loaded
+            .hooks
+            .summaries()
+            .iter()
+            .find(|h| h.name == "kitty")
+            .unwrap();
+        assert!(kitty.has_post_clear);
+    }
+
+    #[test]
+    fn example_krax_hook_captures_via_unix_socket() {
+        let tmp = TempDir::new().unwrap();
+        let sock_path = tmp.path().join("krax.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+
+        let server = thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut hdr = [0u8; 4];
+            conn.read_exact(&mut hdr).unwrap();
+            let len = u32::from_be_bytes(hdr) as usize;
+            let mut req_buf = vec![0u8; len];
+            conn.read_exact(&mut req_buf).unwrap();
+
+            let req: serde_json::Value = serde_json::from_slice(&req_buf).unwrap();
+            assert_eq!(req["call"], "screen_text");
+            assert_eq!(req["args"][0], "pane-1");
+            assert_eq!(req["args"][1]["format"], "vt");
+
+            let reply = serde_json::json!({
+                "ok": true,
+                "n": 1,
+                "result": ["\u{001b}[33mhello krax\u{001b}[0m\n"]
+            });
+            let resp = serde_json::to_vec(&reply).unwrap();
+            conn.write_all(&(resp.len() as u32).to_be_bytes()).unwrap();
+            conn.write_all(&resp).unwrap();
+        });
+
+        let loaded = load_config(Some(&examples_init())).unwrap();
+        let sock_str = sock_path.to_string_lossy().into_owned();
+        let report = loaded.hooks.run_with_env(
+            &HookSelection::Auto,
+            80,
+            24,
+            env_from(&[
+                ("KRAX_SOCKET", &sock_str),
+                ("KRAX_PANE", "pane-1"),
+                ("FORN_SOCKET", "/tmp/outer-forn.sock"),
+            ]),
+        );
+        server.join().unwrap();
+
+        let cap = report.capture.expect("krax hook should capture");
+        assert_eq!(cap.hook_name, "krax");
+        assert_eq!(cap.raw_vt, "\x1b[33mhello krax\x1b[0m\n");
+        assert_eq!(cap.post_clear, None);
     }
 
     #[test]
