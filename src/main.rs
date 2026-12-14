@@ -170,9 +170,10 @@ fn run_doctor(opts: &RunOptions) -> ExitCode {
         loaded.config.capture.backend
     );
     println!(
-        "env:          HEXE_PANE_API_SOCKET={} TMUX_PANE={} KITTY_WINDOW_ID={} KITTY_LISTEN_ON={} TERM={}",
+        "env:          HEXE_PANE_API_SOCKET={} TMUX_PANE={} FORN_SOCKET={} KITTY_WINDOW_ID={} KITTY_LISTEN_ON={} TERM={}",
         env.hexe_pane_api_socket.as_deref().unwrap_or("-"),
         env.tmux_pane.as_deref().unwrap_or("-"),
+        env.forn_socket.as_deref().unwrap_or("-"),
         env.kitty_window_id.as_deref().unwrap_or("-"),
         env.kitty_listen_on.as_deref().unwrap_or("-"),
         env.term.as_deref().unwrap_or("-"),

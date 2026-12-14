@@ -14,6 +14,7 @@ pub enum BackendChoice {
     Auto,
     Hexe,
     Tmux,
+    Forn,
     Kitty,
     None,
 }
@@ -24,10 +25,11 @@ impl BackendChoice {
             "auto" => Ok(Self::Auto),
             "hexe" => Ok(Self::Hexe),
             "tmux" => Ok(Self::Tmux),
+            "forn" => Ok(Self::Forn),
             "kitty" => Ok(Self::Kitty),
             "none" | "fallback" => Ok(Self::None),
             other => Err(format!(
-                "invalid backend '{other}': expected one of auto, hexe, tmux, kitty, none"
+                "invalid backend '{other}': expected one of auto, hexe, tmux, forn, kitty, none"
             )),
         }
     }

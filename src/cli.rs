@@ -54,7 +54,7 @@ pub struct RunOptions {
     #[arg(long = "no-glitch")]
     pub no_glitch: bool,
 
-    /// Override capture backend detection (auto, hexe, tmux, kitty, none).
+    /// Override capture backend detection (auto, hexe, tmux, forn, kitty, none).
     #[arg(long = "backend", value_name = "BACKEND")]
     pub backend: Option<String>,
 
