@@ -1,39 +1,13 @@
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use mlua::{Lua, MetaMethod, Table, Value};
 use serde::{Deserialize, Serialize};
 
 use crate::color::{AnsiPalette, Rgb};
+use crate::hooks::{register_hook, HookRuntime, HookSelection, HookSummary};
 
 pub const DEFAULT_GLYPHS: &str = "ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉ0123456789ABCDEF▓▒░·";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum BackendChoice {
-    #[default]
-    Auto,
-    Hexe,
-    Tmux,
-    Forn,
-    Kitty,
-    None,
-}
-
-impl BackendChoice {
-    pub fn parse(s: &str) -> Result<Self, String> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "auto" => Ok(Self::Auto),
-            "hexe" => Ok(Self::Hexe),
-            "tmux" => Ok(Self::Tmux),
-            "forn" => Ok(Self::Forn),
-            "kitty" => Ok(Self::Kitty),
-            "none" | "fallback" => Ok(Self::None),
-            other => Err(format!(
-                "invalid backend '{other}': expected one of auto, hexe, tmux, forn, kitty, none"
-            )),
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ColorsConfig {
@@ -94,25 +68,22 @@ impl Default for AnimationConfig {
 pub struct ClearConfig {
     /// Keep scrollback buffer intact as backup (`\x1b[2J\x1b[H` instead of adding `\x1b[3J`).
     pub keep_scrollback: bool,
-    /// Clear Kitty graphics placements when running natively inside Kitty.
-    pub clear_kitty_images: bool,
 }
 
 impl Default for ClearConfig {
     fn default() -> Self {
         Self {
             keep_scrollback: true,
-            clear_kitty_images: true,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct CaptureConfig {
-    pub backend: BackendChoice,
+    pub hook: HookSelection,
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
 pub struct Config {
     pub colors: ColorsConfig,
     pub animation: AnimationConfig,
@@ -163,17 +134,19 @@ impl ConfigPaths {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct LoadedConfig {
     pub config: Config,
     pub paths: ConfigPaths,
     pub loaded_from_file: bool,
+    pub hooks: HookRuntime,
 }
 
-/// Load `buff` configuration from Lua (`init.lua`), following `hexe`'s module style.
+/// Load `buff` configuration and registered connection hooks from Lua (`init.lua`),
+/// following `hexe`'s module style.
 ///
-/// Missing default `init.lua` silently yields defaults; an explicit `--config` path that
-/// does not exist returns an error.
+/// Missing default `init.lua` silently yields defaults and an empty hook registry;
+/// an explicit `--config` path that does not exist returns an error.
 pub fn load_config(override_path: Option<&Path>) -> Result<LoadedConfig, String> {
     let paths = ConfigPaths::resolve(override_path);
 
@@ -188,34 +161,38 @@ pub fn load_config(override_path: Option<&Path>) -> Result<LoadedConfig, String>
             config: Config::default(),
             paths,
             loaded_from_file: false,
+            hooks: HookRuntime::empty()?,
         });
     }
 
     let source = std::fs::read_to_string(&paths.init_file)
         .map_err(|e| format!("failed to read {}: {e}", paths.init_file.display()))?;
 
-    let config = eval_lua_config(&source, &paths)?;
+    let (config, hooks) = eval_lua_config(&source, &paths)?;
     Ok(LoadedConfig {
         config,
         paths,
         loaded_from_file: true,
+        hooks,
     })
 }
 
-fn eval_lua_config(source: &str, paths: &ConfigPaths) -> Result<Config, String> {
+fn eval_lua_config(source: &str, paths: &ConfigPaths) -> Result<(Config, HookRuntime), String> {
     let lua = Lua::new();
 
     // Prepend `~/.config/buff` and `~/.config/buff/lua` to `package.path` so `require("theme")`
-    // resolves files written next to `init.lua` by a theme generator.
+    // and `require("hooks.hexe")` resolve files next to `init.lua`.
     configure_package_path(&lua, paths)?;
 
-    // Backing store tables for the strict `buff` module proxies.
+    // Backing store tables for the strict `buff` module proxies and hook registry.
     let store = lua.create_table().map_err(fmt_lua_err)?;
     let colors_store = lua.create_table().map_err(fmt_lua_err)?;
     let animation_store = lua.create_table().map_err(fmt_lua_err)?;
     let clear_store = lua.create_table().map_err(fmt_lua_err)?;
     let capture_store = lua.create_table().map_err(fmt_lua_err)?;
     let setup_slot = lua.create_table().map_err(fmt_lua_err)?;
+    let hooks_tbl = lua.create_table().map_err(fmt_lua_err)?;
+    let summaries: Arc<Mutex<Vec<HookSummary>>> = Arc::new(Mutex::new(Vec::new()));
 
     store
         .set("colors", colors_store.clone())
@@ -237,6 +214,8 @@ fn eval_lua_config(source: &str, paths: &ConfigPaths) -> Result<Config, String> 
         &clear_store,
         &capture_store,
         &setup_slot,
+        &hooks_tbl,
+        Arc::clone(&summaries),
     )?;
 
     // Register `package.preload["buff"]` so `local buff = require("buff")` works everywhere.
@@ -256,9 +235,9 @@ fn eval_lua_config(source: &str, paths: &ConfigPaths) -> Result<Config, String> 
         .map_err(fmt_lua_err)?;
 
     // Determine effective root table:
-    // 1. If `buff.setup({...})` was called, merge that table.
-    // 2. Else if the file returned a plain table (not the `buff` module itself), merge it.
-    // 3. Always read assignments made onto `buff.colors`, `buff.animation`, etc.
+    // 1. Always read assignments made onto `buff.colors`, `buff.animation`, etc.
+    // 2. If `buff.setup({...})` was called, merge that table.
+    // 3. Else if the file returned a plain table (not the `buff` module itself), merge it.
     let mut cfg = Config::default();
     apply_root_table(&mut cfg, &store)?;
 
@@ -277,7 +256,11 @@ fn eval_lua_config(source: &str, paths: &ConfigPaths) -> Result<Config, String> 
         }
     }
 
-    Ok(cfg)
+    let hooks_key = lua.create_registry_value(hooks_tbl).map_err(fmt_lua_err)?;
+    let hook_summaries = summaries.lock().map(|g| g.clone()).unwrap_or_default();
+    let runtime = HookRuntime::new(lua, hooks_key, hook_summaries);
+
+    Ok((cfg, runtime))
 }
 
 fn configure_package_path(lua: &Lua, paths: &ConfigPaths) -> Result<(), String> {
@@ -294,6 +277,7 @@ fn configure_package_path(lua: &Lua, paths: &ConfigPaths) -> Result<(), String> 
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_buff_module(
     lua: &Lua,
     colors_store: &Table,
@@ -301,6 +285,8 @@ fn build_buff_module(
     clear_store: &Table,
     capture_store: &Table,
     setup_slot: &Table,
+    hooks_tbl: &Table,
+    summaries: Arc<Mutex<Vec<HookSummary>>>,
 ) -> Result<Table, String> {
     let colors_proxy = make_section_proxy(
         lua,
@@ -329,13 +315,8 @@ fn build_buff_module(
             "fallback_sweep",
         ],
     )?;
-    let clear_proxy = make_section_proxy(
-        lua,
-        "clear",
-        clear_store.clone(),
-        &["keep_scrollback", "clear_kitty_images"],
-    )?;
-    let capture_proxy = make_section_proxy(lua, "capture", capture_store.clone(), &["backend"])?;
+    let clear_proxy = make_section_proxy(lua, "clear", clear_store.clone(), &["keep_scrollback"])?;
+    let capture_proxy = make_section_proxy(lua, "capture", capture_store.clone(), &["hook"])?;
 
     let sections = lua.create_table().map_err(fmt_lua_err)?;
     sections
@@ -359,6 +340,21 @@ fn build_buff_module(
         })
         .map_err(fmt_lua_err)?;
 
+    let hooks_ref = hooks_tbl.clone();
+    let hook_fn = lua
+        .create_function(move |lua, (name, spec): (String, Table)| {
+            let summary = register_hook(lua, &hooks_ref, name, spec)?;
+            if let Ok(mut list) = summaries.lock() {
+                if let Some(existing) = list.iter_mut().find(|h| h.name == summary.name) {
+                    *existing = summary;
+                } else {
+                    list.push(summary);
+                }
+            }
+            Ok(())
+        })
+        .map_err(fmt_lua_err)?;
+
     let buff = lua.create_table().map_err(fmt_lua_err)?;
     let mt = lua.create_table().map_err(fmt_lua_err)?;
 
@@ -372,6 +368,9 @@ fn build_buff_module(
                 }
                 if key == "setup" {
                     return Ok(Value::Function(setup_fn.clone()));
+                }
+                if key == "hook" {
+                    return Ok(Value::Function(hook_fn.clone()));
                 }
                 let v: Value = sections_get.get(key.as_str())?;
                 if v.is_nil() {
@@ -617,9 +616,6 @@ fn apply_clear(clear: &mut ClearConfig, tbl: &Table) -> Result<(), String> {
         };
         match key.as_str() {
             "keep_scrollback" => clear.keep_scrollback = parse_bool("clear.keep_scrollback", v)?,
-            "clear_kitty_images" => {
-                clear.clear_kitty_images = parse_bool("clear.clear_kitty_images", v)?;
-            }
             other => {
                 return Err(format!("config error: unknown key 'clear.{other}'"));
             }
@@ -636,13 +632,13 @@ fn apply_capture(capture: &mut CaptureConfig, tbl: &Table) -> Result<(), String>
             _ => return Err("config error: 'capture' keys must be strings".to_string()),
         };
         match key.as_str() {
-            "backend" => {
+            "hook" => {
                 let Value::String(s) = v else {
-                    return Err("config error: 'capture.backend' must be a string".to_string());
+                    return Err("config error: 'capture.hook' must be a string".to_string());
                 };
-                let b = s.to_str().map_err(fmt_lua_err)?;
-                capture.backend = BackendChoice::parse(&b)
-                    .map_err(|e| format!("config error: capture.backend: {e}"))?;
+                let h = s.to_str().map_err(fmt_lua_err)?;
+                capture.hook = HookSelection::parse(&h)
+                    .map_err(|e| format!("config error: capture.hook: {e}"))?;
             }
             other => {
                 return Err(format!("config error: unknown key 'capture.{other}'"));
@@ -773,7 +769,7 @@ mod tests {
             buff.clear = {
                 keep_scrollback = false,
             }
-            buff.capture.backend = "hexe"
+            buff.capture.hook = "hexe"
             "##,
         )
         .unwrap();
@@ -795,7 +791,7 @@ mod tests {
         assert!(!c.animation.glitch);
         assert_eq!(c.animation.trail_length, 4);
         assert!(!c.clear.keep_scrollback);
-        assert_eq!(c.capture.backend, BackendChoice::Hexe);
+        assert_eq!(c.capture.hook, HookSelection::Named("hexe".to_string()));
     }
 
     #[test]
