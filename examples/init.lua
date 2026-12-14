@@ -8,6 +8,7 @@ pcall(require, "theme")
 -- Register terminal/multiplexer connection hooks in innermost-first order.
 -- Copy the hooks you use from `examples/hooks/` into `~/.config/buff/hooks/`
 -- (or write your own inline with `buff.hook(name, { when = ..., capture = ... })`).
+require("hooks.krax")
 require("hooks.hexe")
 require("hooks.tmux")
 require("hooks.forn")

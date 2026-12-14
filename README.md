@@ -8,9 +8,10 @@ A fast, Rust-based animated `clear` command that captures your live terminal scr
 
 - **Pluggable Lua connection hooks (`buff.hook`)**:
   - Connect to any terminal or multiplexer via built-in Rust primitives: `ctx.env`, `ctx.unix`, `ctx.tcp`, `ctx.exec`, `ctx.json`, and `ctx.size`.
-  - Register hooks in innermost-first order (`require("hooks.hexe")`, `require("hooks.tmux")`, `require("hooks.forn")`, `require("hooks.kitty")`) so nested environments resolve cleanly.
+  - Register hooks in innermost-first order (`require("hooks.krax")`, `require("hooks.hexe")`, `require("hooks.tmux")`, `require("hooks.forn")`, `require("hooks.kitty")`) so nested environments resolve cleanly.
   - Optional `post_clear` string/callback per hook (e.g. clearing Kitty graphics placements atomically on exit).
   - Ready-to-use examples in [`examples/hooks/`](examples/hooks/):
+    - [`examples/hooks/krax.lua`](examples/hooks/krax.lua) — `$KRAX_SOCKET` + `$KRAX_PANE` (4-byte BE JSON, the pane's own screen).
     - [`examples/hooks/hexe.lua`](examples/hooks/hexe.lua) — `$HEXE_PANE_API_SOCKET` (4-byte BE JSON) with `hexe api` CLI fallback.
     - [`examples/hooks/forn.lua`](examples/hooks/forn.lua) — `$FORN_SOCKET` (4-byte BE JSON).
     - [`examples/hooks/tmux.lua`](examples/hooks/tmux.lua) — `tmux capture-pane -p -e -t "$TMUX_PANE"`.
