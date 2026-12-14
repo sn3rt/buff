@@ -6,7 +6,7 @@ use clap::{Args, Parser, Subcommand};
 #[command(
     name = "buff",
     version,
-    about = "Fancy upward Matrix-style terminal clear command for Kitty, tmux, and Hexe"
+    about = "Fancy upward Matrix-style terminal clear command with pluggable Lua connection hooks"
 )]
 pub struct Cli {
     #[command(flatten)]
@@ -54,9 +54,13 @@ pub struct RunOptions {
     #[arg(long = "no-glitch")]
     pub no_glitch: bool,
 
-    /// Override capture backend detection (auto, hexe, tmux, forn, kitty, none).
-    #[arg(long = "backend", value_name = "BACKEND")]
-    pub backend: Option<String>,
+    /// Select which registered connection hook to use ("auto", "none", or a hook name).
+    #[arg(long = "hook", value_name = "NAME|auto|none")]
+    pub hook: Option<String>,
+
+    /// Read captured VT/ANSI viewport bytes from stdin instead of invoking hooks.
+    #[arg(long = "stdin")]
+    pub stdin: bool,
 
     /// Load configuration from a specific Lua file instead of ~/.config/buff/init.lua.
     #[arg(short = 'c', long = "config", value_name = "PATH")]
@@ -65,12 +69,12 @@ pub struct RunOptions {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Inspect and validate Lua configuration (check, paths, dump).
+    /// Inspect and validate Lua configuration and registered hooks (check, paths, dump).
     Config {
         #[command(subcommand)]
         action: ConfigAction,
     },
-    /// Show detected backend, terminal colors, and capture diagnostics without clearing.
+    /// Show registered hooks, terminal colors, and live capture diagnostics without clearing.
     Doctor,
     /// Preview the upward Matrix dissolve animation on a built-in colorful screen.
     Demo,
@@ -78,10 +82,10 @@ pub enum Command {
 
 #[derive(Debug, Subcommand)]
 pub enum ConfigAction {
-    /// Validate the Lua config file and exit non-zero on errors.
+    /// Validate the Lua config file and registered hooks, exiting non-zero on errors.
     Check,
     /// Print resolved config paths and Lua module search directories.
     Paths,
-    /// Print the final effective configuration as JSON.
+    /// Print the final effective configuration and registered hook summaries as JSON.
     Dump,
 }

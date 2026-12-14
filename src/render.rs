@@ -7,11 +7,11 @@ use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use crate::color::Rgb;
 use crate::effect::{FrameBuffer, MatrixUpwardEffect};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ClearOptions {
     pub keep_scrollback: bool,
-    pub clear_kitty_images: bool,
-    pub is_native_kitty: bool,
+    /// Optional terminal-specific escape sequence returned by the active hook's `post_clear`.
+    pub post_clear: Option<String>,
     /// When true (e.g. `buff demo`), restores the user's original screen instead of clearing it.
     pub restore_only: bool,
 }
@@ -41,8 +41,8 @@ impl TerminalGuard {
                 buf.extend_from_slice(b"\x1b[3J");
             }
             buf.extend_from_slice(b"\x1b[H");
-            if opts.clear_kitty_images && opts.is_native_kitty {
-                buf.extend_from_slice(b"\x1b_Ga=d,d=A\x1b\\");
+            if let Some(seq) = opts.post_clear.as_deref() {
+                buf.extend_from_slice(seq.as_bytes());
             }
         }
 
@@ -69,7 +69,7 @@ impl Drop for TerminalGuard {
 
 /// Emit a direct terminal clear without entering the alternate screen (used for empty screens,
 /// non-TTY stdout, or when animation is skipped).
-pub fn clear_direct(opts: ClearOptions) -> io::Result<()> {
+pub fn clear_direct(opts: &ClearOptions) -> io::Result<()> {
     if opts.restore_only {
         return Ok(());
     }
@@ -79,8 +79,8 @@ pub fn clear_direct(opts: ClearOptions) -> io::Result<()> {
         buf.extend_from_slice(b"\x1b[3J");
     }
     buf.extend_from_slice(b"\x1b[H");
-    if opts.clear_kitty_images && opts.is_native_kitty {
-        buf.extend_from_slice(b"\x1b_Ga=d,d=A\x1b\\");
+    if let Some(seq) = opts.post_clear.as_deref() {
+        buf.extend_from_slice(seq.as_bytes());
     }
     let mut out = io::stdout().lock();
     out.write_all(&buf)?;

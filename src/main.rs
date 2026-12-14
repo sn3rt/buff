@@ -4,19 +4,22 @@ mod color;
 mod config;
 mod effect;
 mod grid;
+mod hooks;
 mod render;
 
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Read};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::Parser;
+use serde::Serialize;
 
-use crate::capture::{capture_screen, fallback, resolve_backend, TermEnv};
+use crate::capture::fallback;
 use crate::cli::{Cli, Command, ConfigAction, RunOptions};
 use crate::color::{probe_terminal_colors, ProbedColors, Rgb};
-use crate::config::{load_config, BackendChoice, Config, LoadedConfig};
+use crate::config::{load_config, Config, LoadedConfig};
 use crate::effect::{MatrixUpwardEffect, ResolvedTheme};
+use crate::hooks::{HookAttemptStatus, HookSelection, HookSummary};
 use crate::render::{clear_direct, run_animation, ClearOptions};
 
 const OSC_PROBE_TIMEOUT: Duration = Duration::from_millis(25);
@@ -71,10 +74,17 @@ fn apply_cli_overrides(cfg: &mut Config, opts: &RunOptions) -> Result<(), String
             cfg.colors.tint = Some(Rgb::from_hex(t)?);
         }
     }
-    if let Some(backend_arg) = opts.backend.as_deref() {
-        cfg.capture.backend = BackendChoice::parse(backend_arg)?;
+    if let Some(hook_arg) = opts.hook.as_deref() {
+        cfg.capture.hook = HookSelection::parse(hook_arg)?;
     }
     Ok(())
+}
+
+#[derive(Serialize)]
+struct ConfigDump<'a> {
+    #[serde(flatten)]
+    config: &'a Config,
+    hooks: &'a [HookSummary],
 }
 
 fn run_config_cmd(opts: &RunOptions, action: ConfigAction) -> ExitCode {
@@ -102,7 +112,16 @@ fn run_config_cmd(opts: &RunOptions, action: ConfigAction) -> ExitCode {
         ConfigAction::Check => match load_and_apply_overrides(opts) {
             Ok(loaded) => {
                 if loaded.loaded_from_file {
-                    println!("ok: {}", loaded.paths.init_file.display());
+                    println!(
+                        "ok: {} ({} hook{})",
+                        loaded.paths.init_file.display(),
+                        loaded.hooks.summaries().len(),
+                        if loaded.hooks.summaries().len() == 1 {
+                            ""
+                        } else {
+                            "s"
+                        }
+                    );
                 } else {
                     println!(
                         "ok: defaults (no file at {})",
@@ -117,16 +136,22 @@ fn run_config_cmd(opts: &RunOptions, action: ConfigAction) -> ExitCode {
             }
         },
         ConfigAction::Dump => match load_and_apply_overrides(opts) {
-            Ok(loaded) => match serde_json::to_string_pretty(&loaded.config) {
-                Ok(json) => {
-                    println!("{json}");
-                    ExitCode::SUCCESS
+            Ok(loaded) => {
+                let dump = ConfigDump {
+                    config: &loaded.config,
+                    hooks: loaded.hooks.summaries(),
+                };
+                match serde_json::to_string_pretty(&dump) {
+                    Ok(json) => {
+                        println!("{json}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("failed to serialize config: {e}");
+                        ExitCode::FAILURE
+                    }
                 }
-                Err(e) => {
-                    eprintln!("failed to serialize config: {e}");
-                    ExitCode::FAILURE
-                }
-            },
+            }
             Err(e) => {
                 eprintln!("{e}");
                 ExitCode::FAILURE
@@ -144,9 +169,8 @@ fn run_doctor(opts: &RunOptions) -> ExitCode {
         }
     };
 
-    let env = TermEnv::from_process();
-    let selected = resolve_backend(loaded.config.capture.backend, &env);
     let is_tty = std::io::stdout().is_terminal() && std::io::stdin().is_terminal();
+    let size = crossterm::terminal::size().ok();
 
     println!("buff doctor");
     println!("-----------");
@@ -160,23 +184,14 @@ fn run_doctor(opts: &RunOptions) -> ExitCode {
         }
     );
     println!("tty:          {}", if is_tty { "yes" } else { "no" });
-    if let Ok((cols, rows)) = crossterm::terminal::size() {
+    if let Some((cols, rows)) = size {
         println!("size:         {cols}x{rows}");
     } else {
         println!("size:         unavailable");
     }
     println!(
-        "backend:      {selected} (configured: {:?})",
-        loaded.config.capture.backend
-    );
-    println!(
-        "env:          HEXE_PANE_API_SOCKET={} TMUX_PANE={} FORN_SOCKET={} KITTY_WINDOW_ID={} KITTY_LISTEN_ON={} TERM={}",
-        env.hexe_pane_api_socket.as_deref().unwrap_or("-"),
-        env.tmux_pane.as_deref().unwrap_or("-"),
-        env.forn_socket.as_deref().unwrap_or("-"),
-        env.kitty_window_id.as_deref().unwrap_or("-"),
-        env.kitty_listen_on.as_deref().unwrap_or("-"),
-        env.term.as_deref().unwrap_or("-"),
+        "hook mode:    {}",
+        loaded.config.capture.hook.display_name()
     );
 
     let probed = if is_tty {
@@ -224,21 +239,62 @@ fn run_doctor(opts: &RunOptions) -> ExitCode {
         }
     );
 
-    match capture_screen(loaded.config.capture.backend, &env) {
-        Ok(cap) => {
-            println!(
-                "capture:      ok via {} ({}) — {} bytes",
-                cap.backend,
-                cap.detail,
-                cap.raw_vt.len()
-            );
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            println!("capture:      fallback ({e})");
-            ExitCode::SUCCESS
-        }
+    if loaded.hooks.is_empty() {
+        println!("hooks:        none registered");
+        println!(
+            "hint:         copy examples/hooks/{{hexe,tmux,forn,kitty}}.lua into {}/hooks/ and require() them in init.lua",
+            loaded.paths.config_dir.display()
+        );
+        return ExitCode::SUCCESS;
     }
+
+    if loaded.config.capture.hook == HookSelection::None {
+        let names: Vec<&str> = loaded
+            .hooks
+            .summaries()
+            .iter()
+            .map(|h| h.name.as_str())
+            .collect();
+        println!("hooks ({}):   {} (disabled)", names.len(), names.join(", "));
+        println!("capture:      skipped (hook mode = none)");
+        return ExitCode::SUCCESS;
+    }
+
+    let (cols, rows) = size.unwrap_or((80, 24));
+    let report = loaded.hooks.run(&loaded.config.capture.hook, cols, rows);
+
+    println!("hooks ({}):", loaded.hooks.summaries().len());
+    for (idx, attempt) in report.attempts.iter().enumerate() {
+        let status_str = match &attempt.status {
+            HookAttemptStatus::Skipped => "skipped (when=false)".to_string(),
+            HookAttemptStatus::NotSelected => "not selected".to_string(),
+            HookAttemptStatus::MatchedOk { bytes, elapsed_ms } => {
+                format!("ok — {bytes} bytes in {elapsed_ms:.1}ms")
+            }
+            HookAttemptStatus::MatchedErr(err) => format!("error — {err}"),
+        };
+        println!("  [{}] {:<12} {status_str}", idx + 1, attempt.name);
+    }
+
+    if let Some(cap) = report.capture {
+        println!(
+            "capture:      ok via hook '{}' ({} bytes, {:.1}ms, post_clear={})",
+            cap.hook_name,
+            cap.raw_vt.len(),
+            cap.elapsed_ms,
+            if cap.post_clear.is_some() {
+                "yes"
+            } else {
+                "no"
+            }
+        );
+    } else if let Some(err) = report.error {
+        println!("capture:      fallback ({err})");
+    } else {
+        println!("capture:      fallback (no hook matched)");
+    }
+
+    ExitCode::SUCCESS
 }
 
 fn run_clear(opts: &RunOptions, demo_mode: bool) -> ExitCode {
@@ -250,47 +306,63 @@ fn run_clear(opts: &RunOptions, demo_mode: bool) -> ExitCode {
         }
     };
     let cfg = loaded.config;
-    let env = TermEnv::from_process();
-    let clear_opts = ClearOptions {
+
+    // When reading VT from piped stdin (`--stdin`), only stdout needs to be a TTY.
+    let stdout_is_tty = std::io::stdout().is_terminal();
+    let interactive = if opts.stdin {
+        stdout_is_tty
+    } else {
+        stdout_is_tty && std::io::stdin().is_terminal()
+    };
+
+    let mut clear_opts = ClearOptions {
         keep_scrollback: cfg.clear.keep_scrollback,
-        clear_kitty_images: cfg.clear.clear_kitty_images,
-        is_native_kitty: env.is_native_kitty(),
+        post_clear: None,
         restore_only: demo_mode,
     };
 
-    // If not attached to a real interactive TTY, perform a clean standard clear immediately.
-    if !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal() {
-        let _ = clear_direct(clear_opts);
+    if !interactive {
+        let _ = clear_direct(&clear_opts);
         return ExitCode::SUCCESS;
     }
 
     let Ok((cols, rows)) = crossterm::terminal::size() else {
-        let _ = clear_direct(clear_opts);
+        let _ = clear_direct(&clear_opts);
         return ExitCode::SUCCESS;
     };
 
     if cols == 0 || rows == 0 {
-        let _ = clear_direct(clear_opts);
+        let _ = clear_direct(&clear_opts);
         return ExitCode::SUCCESS;
     }
 
-    // 1. Capture live screen BEFORE emitting anything to the terminal (or build demo screen).
+    // 1. Capture live screen BEFORE emitting anything to the terminal.
     let captured_vt = if demo_mode {
         Some(fallback::demo_vt_screen(cols, rows))
+    } else if opts.stdin {
+        let mut buf = Vec::new();
+        match std::io::stdin().read_to_end(&mut buf) {
+            Ok(_) if !buf.is_empty() => Some(String::from_utf8_lossy(&buf).into_owned()),
+            _ => None,
+        }
     } else {
-        match capture_screen(cfg.capture.backend, &env) {
-            Ok(cap) => Some(cap.raw_vt),
-            Err(_) if cfg.animation.fallback_sweep => Some(fallback::synthetic_sweep_vt(
+        let report = loaded.hooks.run(&cfg.capture.hook, cols, rows);
+        if let Some(cap) = report.capture {
+            clear_opts.post_clear = cap.post_clear;
+            Some(cap.raw_vt)
+        } else if cfg.animation.fallback_sweep {
+            Some(fallback::synthetic_sweep_vt(
                 cols,
                 rows,
                 &cfg.animation.glyphs,
-            )),
-            Err(_) => None,
+            ))
+        } else {
+            None
         }
     };
 
     let Some(raw_vt) = captured_vt else {
-        let _ = clear_direct(clear_opts);
+        let _ = clear_direct(&clear_opts);
         return ExitCode::SUCCESS;
     };
 
@@ -305,7 +377,7 @@ fn run_clear(opts: &RunOptions, demo_mode: bool) -> ExitCode {
     // 3. Parse captured VT into exact cell grid.
     let grid = grid::parse_vt(&raw_vt, cols, rows, theme.fg, theme.bg, &cfg.colors.palette);
     if grid.is_empty() {
-        let _ = clear_direct(clear_opts);
+        let _ = clear_direct(&clear_opts);
         return ExitCode::SUCCESS;
     }
 
@@ -320,9 +392,9 @@ fn run_clear(opts: &RunOptions, demo_mode: bool) -> ExitCode {
         &effect,
         cfg.animation.duration_ms,
         cfg.animation.fps,
-        clear_opts,
+        clear_opts.clone(),
     ) {
-        let _ = clear_direct(clear_opts);
+        let _ = clear_direct(&clear_opts);
         eprintln!("buff: render error: {e}");
         return ExitCode::FAILURE;
     }
