@@ -115,12 +115,15 @@ impl Default for AnimationConfig {
 pub struct ClearConfig {
     /// Keep scrollback buffer intact as backup (`\x1b[2J\x1b[H` instead of adding `\x1b[3J`).
     pub keep_scrollback: bool,
+    /// Omit trailing empty / `buff` / `clear` prompt rows when pushing the screen into scrollback.
+    pub trim_prompt: bool,
 }
 
 impl Default for ClearConfig {
     fn default() -> Self {
         Self {
             keep_scrollback: true,
+            trim_prompt: true,
         }
     }
 }
@@ -363,7 +366,12 @@ fn build_buff_module(
             "fallback_sweep",
         ],
     )?;
-    let clear_proxy = make_section_proxy(lua, "clear", clear_store.clone(), &["keep_scrollback"])?;
+    let clear_proxy = make_section_proxy(
+        lua,
+        "clear",
+        clear_store.clone(),
+        &["keep_scrollback", "trim_prompt"],
+    )?;
     let capture_proxy = make_section_proxy(lua, "capture", capture_store.clone(), &["hook"])?;
 
     let sections = lua.create_table().map_err(fmt_lua_err)?;
@@ -672,6 +680,7 @@ fn apply_clear(clear: &mut ClearConfig, tbl: &Table) -> Result<(), String> {
         };
         match key.as_str() {
             "keep_scrollback" => clear.keep_scrollback = parse_bool("clear.keep_scrollback", v)?,
+            "trim_prompt" => clear.trim_prompt = parse_bool("clear.trim_prompt", v)?,
             other => {
                 return Err(format!("config error: unknown key 'clear.{other}'"));
             }

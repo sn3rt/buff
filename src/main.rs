@@ -397,7 +397,7 @@ fn run_clear(opts: &RunOptions, demo_mode: bool) -> ExitCode {
     // 3. Parse captured VT into exact cell grid.
     let grid = grid::parse_vt(&raw_vt, cols, rows, theme.fg, theme.bg, &cfg.colors.palette);
     if from_live_capture {
-        clear_opts.scroll_lines = grid.content_lines();
+        clear_opts.scroll_lines = grid.scrollback_lines(cfg.clear.trim_prompt);
     }
     if grid.is_empty() {
         let _ = clear_direct(&clear_opts);

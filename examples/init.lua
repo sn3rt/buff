@@ -28,9 +28,11 @@ buff.animation = {
 }
 
 buff.clear = {
-  -- Preserve scrollback as backup (emits CSI 2J + CSI H).
+  -- Preserve scrollback as backup (pushes occupied screen lines into scrollback before clearing).
   -- Set to false (or pass `-S` / `--clear-scrollback`) to also wipe scrollback (CSI 3J).
   keep_scrollback = true,
+  -- Omit trailing empty / `buff` / `clear` prompt rows when pushing into scrollback.
+  trim_prompt = true,
 }
 
 buff.capture = {

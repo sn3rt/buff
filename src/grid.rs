@@ -36,6 +36,126 @@ impl ScreenGrid {
             .unwrap_or(0)
             .min(self.rows)
     }
+
+    /// Number of top rows to scroll into scrollback before clearing.
+    ///
+    /// When `trim_prompt` is true, strips trailing empty prompts (e.g. `~ ❯`),
+    /// bare `buff`/`clear` invocation prompts, and blank lines directly above them
+    /// so scrollback ends cleanly on the last real output instead of stacking an
+    /// empty prompt right above the new shell prompt.
+    pub fn scrollback_lines(&self, trim_prompt: bool) -> u16 {
+        let mut lines = self.content_lines();
+        if !trim_prompt || lines == 0 {
+            return lines;
+        }
+
+        while lines > 0 {
+            let row_idx = lines - 1;
+            let text = self.row_text(row_idx);
+            if text.trim().is_empty() || is_trailing_prompt_line(&text) {
+                lines -= 1;
+            } else {
+                break;
+            }
+        }
+        lines
+    }
+
+    fn row_text(&self, row: u16) -> String {
+        let mut row_cells: Vec<&GridCell> = self.cells.iter().filter(|c| c.row == row).collect();
+        if row_cells.is_empty() {
+            return String::new();
+        }
+        row_cells.sort_by_key(|c| c.col);
+        let mut out = String::new();
+        let mut cursor = 0u16;
+        for c in row_cells {
+            if c.col > cursor {
+                for _ in 0..(c.col - cursor) {
+                    out.push(' ');
+                }
+            }
+            out.push_str(&c.glyph);
+            cursor = c.col.saturating_add(u16::from(c.width.max(1)));
+        }
+        out
+    }
+}
+
+/// Detect whether a bottom viewport line is an empty shell prompt (e.g. `~ ❯`, `user@host:~$`)
+/// or a bare `buff` / `clear` invocation prompt (e.g. `~ ❯ clear`, `~ ❯ buff -s ember`).
+fn is_trailing_prompt_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    // Separate left prompt/command from a right-aligned prompt (separated by 3+ spaces).
+    let left = trimmed.split("   ").next().unwrap_or(trimmed).trim_end();
+    if left.is_empty() {
+        return false;
+    }
+
+    // Check if the left segment ends directly with a prompt symbol (empty prompt).
+    if let Some((idx, ch)) = left.char_indices().next_back() {
+        let prefix = &left[..idx];
+        if is_prompt_marker(prefix, ch) {
+            return true;
+        }
+    }
+
+    // Otherwise check for `<prompt_marker> <bare buff|clear [args]>`.
+    for (idx, ch) in left.char_indices().rev() {
+        let prefix = &left[..idx];
+        if !is_prompt_marker(prefix, ch) {
+            continue;
+        }
+        let after = &left[idx + ch.len_utf8()..];
+        if !after.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let cmd = after.trim();
+        if is_bare_clear_command(cmd) {
+            return true;
+        }
+        // Stop at the rightmost prompt marker so `~ ❯ ls` is never treated as empty.
+        return false;
+    }
+
+    false
+}
+
+fn is_prompt_marker(prefix: &str, ch: char) -> bool {
+    const UNICODE_PROMPTS: &[char] = &['❯', '➜', 'λ', '›', '»', '⟩', '❱'];
+    if UNICODE_PROMPTS.contains(&ch) {
+        return true;
+    }
+
+    let prev = prefix.chars().next_back();
+    match ch {
+        '$' | '#' => matches!(
+            prev,
+            None | Some(' ' | '\t' | '~' | '/' | ':' | ']' | ')' | '}')
+        ),
+        '%' | '>' => matches!(prev, None | Some(' ' | '\t')),
+        _ => false,
+    }
+}
+
+fn is_bare_clear_command(cmd: &str) -> bool {
+    if cmd.is_empty()
+        || cmd.contains(';')
+        || cmd.contains("&&")
+        || cmd.contains("||")
+        || cmd.contains('|')
+    {
+        return false;
+    }
+    let Some(first) = cmd.split_whitespace().next() else {
+        return false;
+    };
+    let bin = first.rsplit('/').next().unwrap_or(first);
+    matches!(bin, "buff" | "clear" | "cls")
 }
 
 /// Parse captured VT/ANSI viewport text into a positioned grid of visible cells.
@@ -198,6 +318,64 @@ mod tests {
 
         let empty = parse_vt("", 10, 20, Rgb::WHITE, Rgb::BLACK, &AnsiPalette::default());
         assert_eq!(empty.content_lines(), 0);
+    }
+
+    #[test]
+    fn scrollback_lines_trims_trailing_empty_and_clear_prompts_only() {
+        let vt =
+            "~ ❯ ls                  0.6s\n Downloads   olympus   Pics\n\n~ ❯\n~ ❯ buff -s ember\n";
+        let grid = parse_vt(vt, 80, 24, Rgb::WHITE, Rgb::BLACK, &AnsiPalette::default());
+        assert_eq!(grid.content_lines(), 5);
+        assert_eq!(grid.scrollback_lines(false), 5);
+        // Drops `~ ❯ buff -s ember`, `~ ❯`, and the blank line above them — keeps `ls` and its output.
+        assert_eq!(grid.scrollback_lines(true), 2);
+
+        // Compound command with output keeps output intact.
+        let vt_out = "~ ❯ echo hi && buff\nhi\n";
+        let g_out = parse_vt(
+            vt_out,
+            80,
+            10,
+            Rgb::WHITE,
+            Rgb::BLACK,
+            &AnsiPalette::default(),
+        );
+        assert_eq!(g_out.scrollback_lines(true), 2);
+
+        // Code/HTML ending in `>` or `%` is never mistaken for a prompt.
+        let vt_code = "<div>\n  Vec<String>\n  100%\n</div>\n";
+        let g_code = parse_vt(
+            vt_code,
+            80,
+            10,
+            Rgb::WHITE,
+            Rgb::BLACK,
+            &AnsiPalette::default(),
+        );
+        assert_eq!(g_code.scrollback_lines(true), 4);
+
+        // Classic bash/zsh prompts with right-prompt or `clear`.
+        let vt_bash = "output line\nuser@host:~$ clear\n";
+        let g_bash = parse_vt(
+            vt_bash,
+            80,
+            10,
+            Rgb::WHITE,
+            Rgb::BLACK,
+            &AnsiPalette::default(),
+        );
+        assert_eq!(g_bash.scrollback_lines(true), 1);
+
+        let vt_rprompt = "output line\n~/proj ❯          13:42:00\n";
+        let g_rprompt = parse_vt(
+            vt_rprompt,
+            80,
+            10,
+            Rgb::WHITE,
+            Rgb::BLACK,
+            &AnsiPalette::default(),
+        );
+        assert_eq!(g_rprompt.scrollback_lines(true), 1);
     }
 
     #[test]
