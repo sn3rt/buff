@@ -11,6 +11,10 @@ use crate::effect::{ClearEffect, FrameBuffer};
 #[derive(Debug, Clone)]
 pub struct ClearOptions {
     pub keep_scrollback: bool,
+    /// Terminal viewport height in rows (used to push visible content into scrollback).
+    pub rows: u16,
+    /// Number of occupied rows to scroll into scrollback before clearing when `keep_scrollback` is true.
+    pub scroll_lines: u16,
     /// Optional terminal-specific escape sequence returned by the active hook's `post_clear`.
     pub post_clear: Option<String>,
     /// When true (e.g. `buff demo`), restores the user's original screen instead of clearing it.
@@ -33,18 +37,11 @@ impl TerminalGuard {
 
     fn finish(mut self, opts: ClearOptions) -> io::Result<()> {
         self.finished = true;
-        let mut buf = Vec::with_capacity(128);
+        let mut buf = Vec::with_capacity(128 + usize::from(opts.scroll_lines) * 2);
         buf.extend_from_slice(b"\x1b[?2026h\x1b[0m\x1b[?1049l");
 
         if !opts.restore_only {
-            buf.extend_from_slice(b"\x1b[2J");
-            if !opts.keep_scrollback {
-                buf.extend_from_slice(b"\x1b[3J");
-            }
-            buf.extend_from_slice(b"\x1b[H");
-            if let Some(seq) = opts.post_clear.as_deref() {
-                buf.extend_from_slice(seq.as_bytes());
-            }
+            write_clear_sequence(&mut buf, &opts);
         }
 
         buf.extend_from_slice(b"\x1b[?7h\x1b[?25h\x1b[?2026l");
@@ -74,18 +71,34 @@ pub fn clear_direct(opts: &ClearOptions) -> io::Result<()> {
     if opts.restore_only {
         return Ok(());
     }
-    let mut buf = Vec::with_capacity(64);
-    buf.extend_from_slice(b"\x1b[2J");
-    if !opts.keep_scrollback {
-        buf.extend_from_slice(b"\x1b[3J");
-    }
-    buf.extend_from_slice(b"\x1b[H");
-    if let Some(seq) = opts.post_clear.as_deref() {
-        buf.extend_from_slice(seq.as_bytes());
-    }
+    let mut buf = Vec::with_capacity(64 + usize::from(opts.scroll_lines) * 2);
+    write_clear_sequence(&mut buf, opts);
     let mut out = io::stdout().lock();
     out.write_all(&buf)?;
     out.flush()
+}
+
+/// Encode the primary-screen clear sequence.
+///
+/// When `keep_scrollback` is enabled and `scroll_lines > 0`, resets any scroll region,
+/// moves to the bottom row, and emits `scroll_lines` line feeds so every occupied line on
+/// the screen scrolls into scrollback (without pushing trailing blank rows) before clearing
+/// the viewport. Works universally across `forn`, `krax`, `hexe`, `kitty`, and `tmux`.
+pub fn write_clear_sequence(buf: &mut Vec<u8>, opts: &ClearOptions) {
+    if opts.keep_scrollback {
+        if opts.rows > 0 && opts.scroll_lines > 0 {
+            let _ = write!(buf, "\x1b[r\x1b[{};1H", opts.rows);
+            for _ in 0..opts.scroll_lines {
+                buf.extend_from_slice(b"\r\n");
+            }
+        }
+        buf.extend_from_slice(b"\x1b[2J\x1b[H");
+    } else {
+        buf.extend_from_slice(b"\x1b[2J\x1b[3J\x1b[H");
+    }
+    if let Some(seq) = opts.post_clear.as_deref() {
+        buf.extend_from_slice(seq.as_bytes());
+    }
 }
 
 /// Play the `kine`-backed clear animation at `fps` over `duration_ms`, then perform an atomic
@@ -271,5 +284,42 @@ mod tests {
         assert!(s.starts_with("\x1b[?2026h"));
         assert!(s.ends_with("\x1b[?2026l"));
         assert!(s.contains("Hi!"));
+    }
+
+    #[test]
+    fn clear_sequence_pushes_occupied_rows_into_scrollback_when_keeping_scrollback() {
+        let mut buf = Vec::new();
+        write_clear_sequence(
+            &mut buf,
+            &ClearOptions {
+                keep_scrollback: true,
+                rows: 40,
+                scroll_lines: 5,
+                post_clear: Some("\x1b_Ga=d,d=A\x1b\\".to_string()),
+                restore_only: false,
+            },
+        );
+        let s = String::from_utf8(buf).unwrap();
+        assert_eq!(
+            s,
+            "\x1b[r\x1b[40;1H\r\n\r\n\r\n\r\n\r\n\x1b[2J\x1b[H\x1b_Ga=d,d=A\x1b\\"
+        );
+    }
+
+    #[test]
+    fn clear_sequence_wipes_scrollback_without_scrolling_when_disabled() {
+        let mut buf = Vec::new();
+        write_clear_sequence(
+            &mut buf,
+            &ClearOptions {
+                keep_scrollback: false,
+                rows: 40,
+                scroll_lines: 5,
+                post_clear: None,
+                restore_only: false,
+            },
+        );
+        let s = String::from_utf8(buf).unwrap();
+        assert_eq!(s, "\x1b[2J\x1b[3J\x1b[H");
     }
 }

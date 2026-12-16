@@ -25,6 +25,17 @@ impl ScreenGrid {
     pub fn is_empty(&self) -> bool {
         self.cells.is_empty()
     }
+
+    /// Number of top rows containing visible content (`0` if empty, up to `rows`).
+    /// Used to push only the occupied rows into scrollback without dumping trailing blank lines.
+    pub fn content_lines(&self) -> u16 {
+        self.cells
+            .iter()
+            .map(|c| c.row.saturating_add(1))
+            .max()
+            .unwrap_or(0)
+            .min(self.rows)
+    }
 }
 
 /// Parse captured VT/ANSI viewport text into a positioned grid of visible cells.
@@ -173,6 +184,20 @@ mod tests {
             .collect();
         assert_eq!(r0, "row0");
         assert_eq!(r2, "row2");
+        assert_eq!(grid.content_lines(), 3);
+
+        let partial = parse_vt(
+            "a\nb\n",
+            10,
+            20,
+            Rgb::WHITE,
+            Rgb::BLACK,
+            &AnsiPalette::default(),
+        );
+        assert_eq!(partial.content_lines(), 2);
+
+        let empty = parse_vt("", 10, 20, Rgb::WHITE, Rgb::BLACK, &AnsiPalette::default());
+        assert_eq!(empty.content_lines(), 0);
     }
 
     #[test]

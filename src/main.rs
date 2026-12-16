@@ -326,6 +326,8 @@ fn run_clear(opts: &RunOptions, demo_mode: bool) -> ExitCode {
 
     let mut clear_opts = ClearOptions {
         keep_scrollback: cfg.clear.keep_scrollback,
+        rows: 0,
+        scroll_lines: 0,
         post_clear: None,
         restore_only: demo_mode,
     };
@@ -345,19 +347,28 @@ fn run_clear(opts: &RunOptions, demo_mode: bool) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    clear_opts.rows = rows;
+    // Default to scrolling the full viewport if we don't have a live captured grid.
+    clear_opts.scroll_lines = rows;
+
     // 1. Capture live screen BEFORE emitting anything to the terminal.
+    let mut from_live_capture = false;
     let captured_vt = if demo_mode {
         Some(fallback::demo_vt_screen(cols, rows))
     } else if opts.stdin {
         let mut buf = Vec::new();
         match std::io::stdin().read_to_end(&mut buf) {
-            Ok(_) if !buf.is_empty() => Some(String::from_utf8_lossy(&buf).into_owned()),
+            Ok(_) if !buf.is_empty() => {
+                from_live_capture = true;
+                Some(String::from_utf8_lossy(&buf).into_owned())
+            }
             _ => None,
         }
     } else {
         let report = loaded.hooks.run(&cfg.capture.hook, cols, rows);
         if let Some(cap) = report.capture {
             clear_opts.post_clear = cap.post_clear;
+            from_live_capture = true;
             Some(cap.raw_vt)
         } else if cfg.animation.fallback_sweep {
             Some(fallback::synthetic_sweep_vt(
@@ -385,6 +396,9 @@ fn run_clear(opts: &RunOptions, demo_mode: bool) -> ExitCode {
 
     // 3. Parse captured VT into exact cell grid.
     let grid = grid::parse_vt(&raw_vt, cols, rows, theme.fg, theme.bg, &cfg.colors.palette);
+    if from_live_capture {
+        clear_opts.scroll_lines = grid.content_lines();
+    }
     if grid.is_empty() {
         let _ = clear_direct(&clear_opts);
         return ExitCode::SUCCESS;
