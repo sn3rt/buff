@@ -8,7 +8,7 @@ license = "MIT"
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
 crossterm = "0.28"
-kine = { git = "https://github.com/sn3rt/kine", tag = "v0.1.0", default-features = false }
+kine = { git = "https://github.com/sn3rt/kine", tag = "v0.1.1", default-features = false }
 libc = "0.2"
 mlua = { version = "0.10", features = ["lua54", "vendored", "serialize"] }
 serde = { version = "1.0", features = ["derive"] }
