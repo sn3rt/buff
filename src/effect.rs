@@ -9,7 +9,8 @@ use kine::effects::origami::Origami;
 use kine::effects::suction::Suction;
 use kine::effects::vortex::Vortex;
 use kine::effects::DeformField;
-use kine::tui::cell_uv;
+use kine::hash::fold_seed;
+use kine::tui::{cell_uv, uv_to_cell};
 
 use crate::color::Rgb;
 use crate::config::{AnimationConfig, ClearStyle, ColorsConfig};
@@ -147,7 +148,7 @@ impl ClearEffect {
     pub fn new(grid: ScreenGrid, theme: ResolvedTheme, anim: &AnimationConfig, seed: u64) -> Self {
         let cols = grid.cols;
         let rows = grid.rows;
-        let seed32 = (seed ^ (seed >> 32)) as u32;
+        let seed32 = fold_seed(seed);
 
         let engine = match anim.style {
             ClearStyle::Dissolve => {
@@ -328,25 +329,17 @@ impl ClearEffect {
         use_ember_ramp: bool,
     ) {
         let bg = self.theme.bg;
-        let cols_f = f32::from(self.cols.max(1));
-        let rows_f = f32::from(self.rows.max(1));
 
         for cell in &self.cells {
             let (u, v) = cell_uv(cell.col, cell.row, self.cols, self.rows);
             let s = field.sample(u, v, t);
-            if s.alpha <= 0.02 || !s.u.is_finite() || !s.v.is_finite() {
+            if s.alpha <= 0.02 {
                 continue;
             }
 
-            let out_col = (s.u * cols_f - 0.5).round() as i32;
-            let out_row = (s.v * rows_f - 0.5).round() as i32;
-            if out_col < 0
-                || out_col >= i32::from(self.cols)
-                || out_row < 0
-                || out_row >= i32::from(self.rows)
-            {
+            let Some((out_col, out_row)) = uv_to_cell(s.u, s.v, self.cols, self.rows) else {
                 continue;
-            }
+            };
 
             // Apply surface shading (e.g. Origami panels), then heat glow (Ember/CRT), then fade.
             let mut fg = bg.lerp(cell.fg, s.shade.clamp(0.0, 1.0));
@@ -379,7 +372,7 @@ impl ClearEffect {
                     .min(FADE_GLYPHS.len() - 1);
                 (FADE_GLYPHS[idx].to_string(), 1)
             } else {
-                let w = if cell.width == 2 && (out_col as u16) + 1 >= self.cols {
+                let w = if cell.width == 2 && out_col + 1 >= self.cols {
                     1
                 } else {
                     cell.width
@@ -392,8 +385,8 @@ impl ClearEffect {
             };
 
             frame.place(
-                out_col as u16,
-                out_row as u16,
+                out_col,
+                out_row,
                 DrawCell {
                     glyph,
                     width,
@@ -415,23 +408,15 @@ impl ClearEffect {
             return;
         }
 
-        let cols_f = f32::from(self.cols.max(1));
-        let rows_f = f32::from(self.rows.max(1));
         let zoom = fz.zoom as f32;
 
         for cell in &self.cells {
             let (u, v) = cell_uv(cell.col, cell.row, self.cols, self.rows);
             let zu = 0.5 + (u - 0.5) * zoom;
             let zv = 0.5 + (v - 0.5) * zoom;
-            let out_col = (zu * cols_f - 0.5).round() as i32;
-            let out_row = (zv * rows_f - 0.5).round() as i32;
-            if out_col < 0
-                || out_col >= i32::from(self.cols)
-                || out_row < 0
-                || out_row >= i32::from(self.rows)
-            {
+            let Some((out_col, out_row)) = uv_to_cell(zu, zv, self.cols, self.rows) else {
                 continue;
-            }
+            };
 
             let fg = bg.lerp(cell.fg, fz.alpha);
             let cell_bg = cell.bg.and_then(|cbg| {
@@ -442,15 +427,15 @@ impl ClearEffect {
                 continue;
             }
 
-            let width = if cell.width == 2 && (out_col as u16) + 1 >= self.cols {
+            let width = if cell.width == 2 && out_col + 1 >= self.cols {
                 continue;
             } else {
                 cell.width
             };
 
             frame.place(
-                out_col as u16,
-                out_row as u16,
+                out_col,
+                out_row,
                 DrawCell {
                     glyph: cell.glyph.clone(),
                     width,

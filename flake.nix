@@ -25,7 +25,7 @@
           cargoLock = {
             lockFile = ./Cargo.lock;
             outputHashes = {
-              "kine-0.1.1" = "sha256-j1ju35OusQld9aSIu5YTq4APDjaPG991RdfLHCJELK8=";
+              "kine-0.1.2" = "sha256-mn34Z2dtoQMA2qbwsbpZDzpRnb7xYCqXrcEL0N32QtY=";
             };
           };
           nativeBuildInputs = [ pkgs.pkg-config ];
