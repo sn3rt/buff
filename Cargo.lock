@@ -86,6 +86,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "crossterm",
+ "kine",
  "libc",
  "mlua",
  "serde",
@@ -255,6 +256,11 @@ name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+
+[[package]]
+name = "kine"
+version = "0.1.0"
+source = "git+https://github.com/sn3rt/kine?tag=v0.1.0#b1f7763d8f110c3b54a64ef876016b3bae1a3506"
 
 [[package]]
 name = "libc"

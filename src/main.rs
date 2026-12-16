@@ -9,7 +9,7 @@ mod render;
 
 use std::io::{IsTerminal, Read};
 use std::process::ExitCode;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use clap::Parser;
 use serde::Serialize;
@@ -17,8 +17,8 @@ use serde::Serialize;
 use crate::capture::fallback;
 use crate::cli::{Cli, Command, ConfigAction, RunOptions};
 use crate::color::{probe_terminal_colors, ProbedColors, Rgb};
-use crate::config::{load_config, Config, LoadedConfig};
-use crate::effect::{MatrixUpwardEffect, ResolvedTheme};
+use crate::config::{load_config, ClearStyle, Config, LoadedConfig};
+use crate::effect::{ClearEffect, ResolvedTheme};
 use crate::hooks::{HookAttemptStatus, HookSelection, HookSummary};
 use crate::render::{clear_direct, run_animation, ClearOptions};
 
@@ -42,6 +42,9 @@ fn load_and_apply_overrides(opts: &RunOptions) -> Result<LoadedConfig, String> {
 }
 
 fn apply_cli_overrides(cfg: &mut Config, opts: &RunOptions) -> Result<(), String> {
+    if let Some(style_arg) = opts.style.as_deref() {
+        cfg.animation.style = ClearStyle::parse(style_arg)?;
+    }
     if let Some(ms) = opts.duration_ms {
         if !(50..=10_000).contains(&ms) {
             return Err(format!("--duration must be in 50..=10000 ms (got {ms})"));
@@ -189,6 +192,12 @@ fn run_doctor(opts: &RunOptions) -> ExitCode {
     } else {
         println!("size:         unavailable");
     }
+    println!(
+        "style:        {} ({}ms @ {} fps)",
+        loaded.config.animation.style.as_str(),
+        loaded.config.animation.duration_ms,
+        loaded.config.animation.fps,
+    );
     println!(
         "hook mode:    {}",
         loaded.config.capture.hook.display_name()
@@ -381,13 +390,10 @@ fn run_clear(opts: &RunOptions, demo_mode: bool) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    // 4. Seed animation from current nanosecond clock and run synchronized 60 FPS dissolve.
-    let seed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0x1337_cafe);
+    // 4. Seed animation via `kine::hash::next_seed()` and run synchronized dissolve.
+    let seed = kine::hash::next_seed();
 
-    let effect = MatrixUpwardEffect::new(grid, theme, &cfg.animation, seed);
+    let effect = ClearEffect::new(grid, theme, &cfg.animation, seed);
     if let Err(e) = run_animation(
         &effect,
         cfg.animation.duration_ms,

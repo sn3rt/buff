@@ -3,9 +3,12 @@ use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
 
+use kine::color::{
+    dist_sq_u8, ember_ramp, lerp_u8, parse_hex, parse_x11, rgbf32_to_u8, Rgb8, RgbF32,
+};
 use serde::{Deserialize, Serialize};
 
-/// 24-bit sRGB color.
+/// 24-bit sRGB color backed by `kine::color` math.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rgb {
     pub r: u8,
@@ -30,35 +33,32 @@ impl Rgb {
         Self { r, g, b }
     }
 
-    /// Parse `#RGB` or `#RRGGBB` hex color strings.
-    pub fn from_hex(input: &str) -> Result<Self, String> {
-        let s = input.trim();
-        let hex = s
-            .strip_prefix('#')
-            .ok_or_else(|| format!("invalid hex color '{input}': must start with '#'"))?;
-        match hex.len() {
-            3 => {
-                let r = u8::from_str_radix(&hex[0..1], 16)
-                    .map_err(|_| format!("invalid hex color '{input}'"))?;
-                let g = u8::from_str_radix(&hex[1..2], 16)
-                    .map_err(|_| format!("invalid hex color '{input}'"))?;
-                let b = u8::from_str_radix(&hex[2..3], 16)
-                    .map_err(|_| format!("invalid hex color '{input}'"))?;
-                Ok(Self::new(r * 17, g * 17, b * 17))
-            }
-            6 => {
-                let r = u8::from_str_radix(&hex[0..2], 16)
-                    .map_err(|_| format!("invalid hex color '{input}'"))?;
-                let g = u8::from_str_radix(&hex[2..4], 16)
-                    .map_err(|_| format!("invalid hex color '{input}'"))?;
-                let b = u8::from_str_radix(&hex[4..6], 16)
-                    .map_err(|_| format!("invalid hex color '{input}'"))?;
-                Ok(Self::new(r, g, b))
-            }
-            _ => Err(format!(
-                "invalid hex color '{input}': expected #RGB or #RRGGBB"
-            )),
+    pub const fn from_kine(c: Rgb8) -> Self {
+        Self {
+            r: c[0],
+            g: c[1],
+            b: c[2],
         }
+    }
+
+    pub const fn to_kine(self) -> Rgb8 {
+        [self.r, self.g, self.b]
+    }
+
+    pub fn from_f32(c: RgbF32) -> Self {
+        Self::from_kine(rgbf32_to_u8(c))
+    }
+
+    /// Blackbody ember glow color from `kine::color::ember_ramp`.
+    pub fn ember_glow(heat: f32) -> Self {
+        Self::from_f32(ember_ramp(heat))
+    }
+
+    /// Parse `#RGB` or `#RRGGBB` hex color strings via `kine::color::parse_hex`.
+    pub fn from_hex(input: &str) -> Result<Self, String> {
+        parse_hex(input)
+            .map(Self::from_kine)
+            .ok_or_else(|| format!("invalid hex color '{input}': expected #RGB or #RRGGBB"))
     }
 
     pub fn to_hex(self) -> String {
@@ -67,21 +67,12 @@ impl Rgb {
 
     /// Linearly interpolate from `self` toward `other` by `t` in `[0.0, 1.0]`.
     pub fn lerp(self, other: Rgb, t: f32) -> Rgb {
-        let t = t.clamp(0.0, 1.0);
-        let inv = 1.0 - t;
-        Rgb {
-            r: (self.r as f32 * inv + other.r as f32 * t).round() as u8,
-            g: (self.g as f32 * inv + other.g as f32 * t).round() as u8,
-            b: (self.b as f32 * inv + other.b as f32 * t).round() as u8,
-        }
+        Self::from_kine(lerp_u8(self.to_kine(), other.to_kine(), t))
     }
 
-    /// Perceived Euclidean distance squared to another color.
-    pub fn dist_sq(self, other: Rgb) -> u32 {
-        let dr = self.r as i32 - other.r as i32;
-        let dg = self.g as i32 - other.g as i32;
-        let db = self.b as i32 - other.b as i32;
-        (dr * dr + dg * dg + db * db) as u32
+    /// Squared Euclidean RGB distance (matches `kine::effects::dissolve::VISIBILITY_DIST_SQ`).
+    pub const fn dist_sq(self, other: Rgb) -> u32 {
+        dist_sq_u8(self.to_kine(), other.to_kine())
     }
 }
 
@@ -219,11 +210,11 @@ pub fn parse_osc_color_replies(buf: &[u8]) -> ProbedColors {
             if let Some((end, next)) = find_osc_terminator(buf, start) {
                 if let Ok(payload) = std::str::from_utf8(&buf[start..end]) {
                     if let Some(rest) = payload.strip_prefix("10;") {
-                        if let Some(rgb) = parse_x11_rgb(rest) {
+                        if let Some(rgb) = parse_x11(rest).map(Rgb::from_kine) {
                             out.fg = Some(rgb);
                         }
                     } else if let Some(rest) = payload.strip_prefix("11;") {
-                        if let Some(rgb) = parse_x11_rgb(rest) {
+                        if let Some(rgb) = parse_x11(rest).map(Rgb::from_kine) {
                             out.bg = Some(rgb);
                         }
                     }
@@ -249,33 +240,6 @@ fn find_osc_terminator(buf: &[u8], start: usize) -> Option<(usize, usize)> {
         j += 1;
     }
     None
-}
-
-fn parse_x11_rgb(s: &str) -> Option<Rgb> {
-    let body = s.strip_prefix("rgb:")?;
-    let mut parts = body.split('/');
-    let r = parse_x11_channel(parts.next()?)?;
-    let g = parse_x11_channel(parts.next()?)?;
-    let b = parse_x11_channel(parts.next()?)?;
-    if parts.next().is_some() {
-        return None;
-    }
-    Some(Rgb::new(r, g, b))
-}
-
-fn parse_x11_channel(hex: &str) -> Option<u8> {
-    if hex.is_empty() || hex.len() > 4 {
-        return None;
-    }
-    let val = u32::from_str_radix(hex, 16).ok()?;
-    let scaled = match hex.len() {
-        1 => val * 17,
-        2 => val,
-        3 => (val * 255 + 2047) / 4095,
-        4 => (val * 255 + 32767) / 65535,
-        _ => return None,
-    };
-    Some(scaled.min(255) as u8)
 }
 
 #[cfg(test)]

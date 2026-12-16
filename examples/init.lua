@@ -15,12 +15,15 @@ require("hooks.forn")
 require("hooks.kitty")
 
 buff.animation = {
+  -- Clear animation style powered by kine:
+  -- "dissolve" (default upward Matrix pull), "ember", "crt", "vortex", "suction", "origami", "fade"
+  style = "dissolve",
   duration_ms = 550,
   fps = 60,
   glitch = true,
   trail_length = 3,
-  -- Optional custom Matrix shimmer glyphs:
-  -- glyphs = "ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄ0123456789▓▒░·",
+  -- Optional custom Matrix shimmer glyphs (dissolve style):
+  -- glyphs = "ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄ0123456789ABCDEF",
   fallback_sweep = true,
 }
 

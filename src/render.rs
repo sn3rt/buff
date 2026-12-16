@@ -3,9 +3,10 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyEventKind};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+use kine::clock::{Dir, Timeline};
 
 use crate::color::Rgb;
-use crate::effect::{FrameBuffer, MatrixUpwardEffect};
+use crate::effect::{ClearEffect, FrameBuffer};
 
 #[derive(Debug, Clone)]
 pub struct ClearOptions {
@@ -87,19 +88,20 @@ pub fn clear_direct(opts: &ClearOptions) -> io::Result<()> {
     out.flush()
 }
 
-/// Play the upward Matrix dissolve animation at `fps` over `duration_ms`, then perform an atomic
+/// Play the `kine`-backed clear animation at `fps` over `duration_ms`, then perform an atomic
 /// flicker-free clear handoff. Any keypress skips straight to the clear.
 pub fn run_animation(
-    effect: &MatrixUpwardEffect,
+    effect: &ClearEffect,
     duration_ms: u64,
     fps: u32,
     opts: ClearOptions,
 ) -> io::Result<()> {
     let guard = TerminalGuard::enter()?;
 
-    let duration = Duration::from_millis(duration_ms.max(50));
+    let dur_ms = duration_ms.clamp(50, u64::from(u32::MAX)) as u32;
     let frame_step = Duration::from_secs_f64(1.0 / (fps.max(10) as f64));
     let start = Instant::now();
+    let timeline = Timeline::start(Dir::Out, dur_ms, start);
 
     let mut frame_buf = Vec::with_capacity(64 * 1024);
 
@@ -125,8 +127,8 @@ pub fn run_animation(
             break;
         }
 
-        let elapsed = Instant::now().saturating_duration_since(start);
-        let t = (elapsed.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0);
+        let now = Instant::now();
+        let t = timeline.t_out(now);
 
         let frame = effect.sample(t);
         encode_frame(&frame, &mut frame_buf);
@@ -136,7 +138,7 @@ pub fn run_animation(
             out.flush()?;
         }
 
-        if t >= 1.0 || frame.is_empty() {
+        if timeline.is_finished(now) || frame.is_empty() {
             break;
         }
 
@@ -260,7 +262,7 @@ mod tests {
             &AnsiPalette::default(),
         );
         let theme = ResolvedTheme::from_config(&ColorsConfig::default(), None, None);
-        let effect = MatrixUpwardEffect::new(grid, theme, &AnimationConfig::default(), 1);
+        let effect = ClearEffect::new(grid, theme, &AnimationConfig::default(), 1);
         let f0 = effect.sample(0.0);
 
         let mut buf = Vec::new();

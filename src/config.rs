@@ -7,7 +7,52 @@ use serde::{Deserialize, Serialize};
 use crate::color::{AnsiPalette, Rgb};
 use crate::hooks::{register_hook, HookRuntime, HookSelection, HookSummary};
 
-pub const DEFAULT_GLYPHS: &str = "ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉ0123456789ABCDEF▓▒░·";
+/// Supported clear animation styles powered by `kine`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClearStyle {
+    #[default]
+    Dissolve,
+    Ember,
+    Crt,
+    Vortex,
+    Suction,
+    Origami,
+    Fade,
+}
+
+impl ClearStyle {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "dissolve" | "matrix" => Ok(Self::Dissolve),
+            "ember" | "burn" => Ok(Self::Ember),
+            "crt" => Ok(Self::Crt),
+            "vortex" | "swirl" => Ok(Self::Vortex),
+            "suction" | "genie" => Ok(Self::Suction),
+            "origami" | "fold" => Ok(Self::Origami),
+            "fade" => Ok(Self::Fade),
+            other => Err(format!(
+                "invalid style '{other}': expected one of dissolve, ember, crt, vortex, suction, origami, fade"
+            )),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dissolve => "dissolve",
+            Self::Ember => "ember",
+            Self::Crt => "crt",
+            Self::Vortex => "vortex",
+            Self::Suction => "suction",
+            Self::Origami => "origami",
+            Self::Fade => "fade",
+        }
+    }
+}
+
+pub fn default_glyphs() -> String {
+    kine::effects::dissolve::DISSOLVE_GLYPHS.iter().collect()
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ColorsConfig {
@@ -43,6 +88,7 @@ impl Default for ColorsConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnimationConfig {
+    pub style: ClearStyle,
     pub duration_ms: u64,
     pub fps: u32,
     pub glitch: bool,
@@ -54,11 +100,12 @@ pub struct AnimationConfig {
 impl Default for AnimationConfig {
     fn default() -> Self {
         Self {
+            style: ClearStyle::Dissolve,
             duration_ms: 550,
             fps: 60,
             glitch: true,
             trail_length: 3,
-            glyphs: DEFAULT_GLYPHS.to_string(),
+            glyphs: default_glyphs(),
             fallback_sweep: true,
         }
     }
@@ -307,6 +354,7 @@ fn build_buff_module(
         "animation",
         animation_store.clone(),
         &[
+            "style",
             "duration_ms",
             "fps",
             "glitch",
@@ -558,6 +606,14 @@ fn apply_animation(anim: &mut AnimationConfig, tbl: &Table) -> Result<(), String
             _ => return Err("config error: 'animation' keys must be strings".to_string()),
         };
         match key.as_str() {
+            "style" => {
+                let Value::String(s) = v else {
+                    return Err("config error: 'animation.style' must be a string".to_string());
+                };
+                let name = s.to_str().map_err(fmt_lua_err)?;
+                anim.style = ClearStyle::parse(&name)
+                    .map_err(|e| format!("config error: animation.style: {e}"))?;
+            }
             "duration_ms" => {
                 let n = parse_u64("animation.duration_ms", v)?;
                 if !(50..=10_000).contains(&n) {
@@ -761,6 +817,7 @@ mod tests {
 
             buff.colors.tint_strength = 0.55
             buff.animation = {
+                style = "ember",
                 duration_ms = 480,
                 fps = 90,
                 glitch = false,
@@ -786,6 +843,7 @@ mod tests {
         assert_eq!(c.colors.palette.colors[0], Rgb::new(0x45, 0x47, 0x5a));
         assert_eq!(c.colors.palette.colors[1], Rgb::new(0xf3, 0x8b, 0xa8));
         assert_eq!(c.colors.palette.colors[15], Rgb::new(0xa6, 0xad, 0xc8));
+        assert_eq!(c.animation.style, ClearStyle::Ember);
         assert_eq!(c.animation.duration_ms, 480);
         assert_eq!(c.animation.fps, 90);
         assert!(!c.animation.glitch);

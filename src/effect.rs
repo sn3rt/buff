@@ -1,5 +1,18 @@
+use kine::clock::ease_out_cubic;
+use kine::effects::crt::CrtCollapse;
+use kine::effects::dissolve::{
+    DissolveCell, DissolveConfig, DissolveField, DissolveGlyph, FADE_GLYPHS, VISIBILITY_DIST_SQ,
+};
+use kine::effects::ember::Ember;
+use kine::effects::fade::{FadeZoom, DEFAULT_MIN_ZOOM};
+use kine::effects::origami::Origami;
+use kine::effects::suction::Suction;
+use kine::effects::vortex::Vortex;
+use kine::effects::DeformField;
+use kine::tui::cell_uv;
+
 use crate::color::Rgb;
-use crate::config::{AnimationConfig, ColorsConfig};
+use crate::config::{AnimationConfig, ClearStyle, ColorsConfig};
 use crate::grid::{GridCell, ScreenGrid};
 
 /// Resolved theme colors used during the animation.
@@ -46,7 +59,7 @@ pub struct DrawCell {
     priority: u8,
 }
 
-/// Dense `rows * cols` frame buffer produced by [`MatrixUpwardEffect::sample`].
+/// Dense `rows * cols` frame buffer produced by [`ClearEffect::sample`].
 #[derive(Debug, Clone)]
 pub struct FrameBuffer {
     pub cols: u16,
@@ -83,7 +96,6 @@ impl FrameBuffer {
                 return;
             }
         }
-        // Avoid colliding into an already-placed higher-priority wide glyph to the left.
         if col > 0 {
             if let Some(left) = &self.cells[idx - 1] {
                 if left.width == 2 && left.priority >= cell.priority {
@@ -91,7 +103,6 @@ impl FrameBuffer {
                 }
             }
         }
-        // If we are placing a wide glyph, ensure its right slot isn't higher priority.
         if cell.width == 2 {
             if let Some(right) = &self.cells[idx + 1] {
                 if right.priority > cell.priority {
@@ -110,307 +121,389 @@ impl FrameBuffer {
     }
 }
 
-#[derive(Debug, Clone)]
-struct Particle {
-    cell: GridCell,
-    start_t: f32,
-    life: f32,
-    travel_rows: f32,
-    seed: u64,
+enum EffectEngine {
+    Dissolve {
+        field: DissolveField,
+        glyphs: Vec<char>,
+    },
+    Ember(Ember),
+    Crt(CrtCollapse),
+    Vortex(Vortex),
+    Suction(Suction),
+    Origami(Origami),
+    Fade,
 }
 
-pub struct MatrixUpwardEffect {
+/// Terminal clear animation engine backed by `kine`.
+pub struct ClearEffect {
     cols: u16,
     rows: u16,
-    particles: Vec<Particle>,
+    cells: Vec<GridCell>,
     theme: ResolvedTheme,
-    glitch: bool,
-    trail_length: u8,
-    glyphs: Vec<char>,
+    engine: EffectEngine,
 }
 
-const FADE_GLYPHS: [char; 4] = ['▓', '▒', '░', '·'];
-
-impl MatrixUpwardEffect {
+impl ClearEffect {
     pub fn new(grid: ScreenGrid, theme: ResolvedTheme, anim: &AnimationConfig, seed: u64) -> Self {
         let cols = grid.cols;
         let rows = grid.rows;
-        let mut rng = XorShift64::new(seed ^ ((cols as u64) << 16) ^ (rows as u64) ^ 0x517c_c1b7);
+        let seed32 = (seed ^ (seed >> 32)) as u32;
 
-        // Precompute per-column upward Matrix stream parameters with subtle horizontal cohesion.
-        let mut col_raw = vec![0.0f32; cols as usize];
-        let mut col_speed = vec![1.0f32; cols as usize];
-        for c in 0..cols as usize {
-            col_raw[c] = rng.next_f32();
-            col_speed[c] = 0.85 + rng.next_f32() * 0.60;
-        }
-        let mut col_delay = vec![0.0f32; cols as usize];
-        for c in 0..cols as usize {
-            let left = col_raw[c.saturating_sub(1)];
-            let mid = col_raw[c];
-            let right = col_raw[(c + 1).min(cols.saturating_sub(1) as usize)];
-            // Blend 65% own column + 35% neighbors for organic Matrix ribbons.
-            let smooth = mid * 0.65 + (left + right) * 0.175;
-            col_delay[c] = smooth * 0.28;
-        }
-
-        let rows_f = rows.max(1) as f32;
-        let mut particles = Vec::with_capacity(grid.cells.len());
-
-        for cell in grid.cells {
-            let c_idx = (cell.col as usize).min(cols.saturating_sub(1) as usize);
-            let row_norm = cell.row as f32 / rows_f;
-            let jitter = rng.next_f32() * 0.08;
-
-            // Upper rows catch the upward suction slightly earlier, peeling top-to-bottom.
-            let start_t = (col_delay[c_idx] + row_norm * 0.14 + jitter).clamp(0.0, 0.44);
-            let remaining = (0.98 - start_t).max(0.32);
-            let life = (remaining * (0.78 + rng.next_f32() * 0.22)).min(remaining);
-
-            // Pull upward decisively so top rows exit viewport and lower rows visibly ascend & dissolve.
-            let base_travel = ((cell.row as f32 + 5.0) * 0.70).max(8.0);
-            let travel_rows = base_travel * col_speed[c_idx];
-
-            let p_seed = rng.next_u64();
-            particles.push(Particle {
-                cell,
-                start_t,
-                life,
-                travel_rows,
-                seed: p_seed,
-            });
-        }
-
-        let glyphs: Vec<char> = anim.glyphs.chars().collect();
-        let glyphs = if glyphs.is_empty() {
-            FADE_GLYPHS.to_vec()
-        } else {
-            glyphs
+        let engine = match anim.style {
+            ClearStyle::Dissolve => {
+                let cfg = DissolveConfig {
+                    trail_length: anim.trail_length,
+                    tint_strength: theme.tint_strength,
+                    glitch: anim.glitch,
+                };
+                let glyphs: Vec<char> = anim.glyphs.chars().collect();
+                let field = DissolveField::new(cols, rows, 0, seed, cfg);
+                EffectEngine::Dissolve { field, glyphs }
+            }
+            ClearStyle::Ember => EffectEngine::Ember(Ember {
+                seed: seed32,
+                ..Default::default()
+            }),
+            ClearStyle::Crt => EffectEngine::Crt(CrtCollapse::default()),
+            ClearStyle::Vortex => EffectEngine::Vortex(Vortex::default()),
+            ClearStyle::Suction => EffectEngine::Suction(Suction {
+                anchor: (0.5, 0.0),
+                pinch: 0.85,
+            }),
+            ClearStyle::Origami => EffectEngine::Origami(Origami::default()),
+            ClearStyle::Fade => EffectEngine::Fade,
         };
 
         Self {
             cols,
             rows,
-            particles,
+            cells: grid.cells,
             theme,
-            glitch: anim.glitch,
-            trail_length: anim.trail_length,
-            glyphs,
+            engine,
         }
     }
 
     /// Sample the animation state at normalized progress `t` in `[0.0, 1.0]`.
     pub fn sample(&self, t: f32) -> FrameBuffer {
-        let t = t.clamp(0.0, 1.0);
         let mut frame = FrameBuffer::new_empty(self.cols, self.rows);
-        if t >= 1.0 || self.cols == 0 || self.rows == 0 {
+        if !t.is_finite() || self.cols == 0 || self.rows == 0 {
+            return frame;
+        }
+        let t = t.clamp(0.0, 1.0);
+        if t >= 1.0 {
+            return frame;
+        }
+        if t <= 0.0001 {
+            for cell in &self.cells {
+                place_unchanged(&mut frame, cell);
+            }
             return frame;
         }
 
-        // Quantized glitch tick (~18 Hz) so Matrix shimmer looks intentional rather than noisy.
-        let glitch_tick = (t * 18.0) as u64;
-        let bg = self.theme.bg;
-
-        for p in &self.particles {
-            if t <= 0.0001 || t <= p.start_t {
-                // Exact replica of the original screen before this particle lifts off.
-                frame.place(
-                    p.cell.col,
-                    p.cell.row,
-                    DrawCell {
-                        glyph: p.cell.glyph.clone(),
-                        width: p.cell.width,
-                        fg: p.cell.fg,
-                        bg: p.cell.bg,
-                        bold: p.cell.bold,
-                        italic: p.cell.italic,
-                        priority: 2,
-                    },
-                );
-                continue;
+        match &self.engine {
+            EffectEngine::Dissolve { field, glyphs } => {
+                self.sample_dissolve(&mut frame, field, glyphs, t);
             }
-
-            let local_p = ((t - p.start_t) / p.life).clamp(0.0, 1.0);
-            if local_p >= 1.0 {
-                continue;
+            EffectEngine::Ember(fx) => {
+                self.sample_deform(&mut frame, fx, t, true);
             }
-
-            // Upward acceleration: eases in smoothly then pulls briskly upward.
-            let lift = local_p.powf(1.85) * p.travel_rows;
-            let cur_row_f = p.cell.row as f32 - lift;
-            let cur_row_i = cur_row_f.round() as i32;
-
-            // Color evolution: optional ignition flash -> theme tint -> smooth ease-out fade into bg.
-            let target_tint = self.theme.tint.unwrap_or(p.cell.fg);
-            let head_col = self
-                .theme
-                .head
-                .unwrap_or_else(|| target_tint.lerp(Rgb::WHITE, 0.45));
-            let trail_base = self
-                .theme
-                .trail
-                .unwrap_or_else(|| target_tint.lerp(bg, 0.35));
-
-            let tint_mix = (local_p * 2.4).min(1.0) * self.theme.tint_strength;
-            let mut fg = p.cell.fg.lerp(target_tint, tint_mix);
-
-            // Brief subtle phosphor lift-off spark on start of pull.
-            if local_p < 0.18 && self.theme.tint_strength > 0.0 {
-                let flash = (1.0 - (local_p / 0.18)) * 0.45 * self.theme.tint_strength;
-                fg = fg.lerp(head_col, flash);
+            EffectEngine::Crt(fx) => {
+                self.sample_deform(&mut frame, fx, t, false);
             }
-
-            // Smooth ease-out fade toward terminal background.
-            let fade = ((local_p - 0.10) / 0.90).clamp(0.0, 1.0);
-            let fade_curve = 1.0 - (1.0 - fade).powi(2);
-            fg = fg.lerp(bg, fade_curve);
-
-            let cell_bg = p.cell.bg.and_then(|cbg| {
-                // Background badges dissolve slightly faster than foreground text.
-                let bg_fade = (local_p * 1.35).clamp(0.0, 1.0);
-                let faded = cbg.lerp(bg, bg_fade);
-                if faded.dist_sq(bg) <= 18 {
-                    None
-                } else {
-                    Some(faded)
-                }
-            });
-
-            // Place the ascending glyph if still inside viewport and visibly distinct from bg.
-            if cur_row_i >= 0 && cur_row_i < self.rows as i32 {
-                let fg_visible = fg.dist_sq(bg) > 18;
-                if fg_visible || cell_bg.is_some() {
-                    let (glyph, width) = self.choose_glyph(p, local_p, glitch_tick);
-                    frame.place(
-                        p.cell.col,
-                        cur_row_i as u16,
-                        DrawCell {
-                            glyph,
-                            width,
-                            fg,
-                            bg: cell_bg,
-                            bold: p.cell.bold && local_p < 0.35,
-                            italic: p.cell.italic,
-                            priority: 2,
-                        },
-                    );
-                }
+            EffectEngine::Vortex(fx) => {
+                self.sample_deform(&mut frame, fx, t, false);
             }
-
-            // Emit short-lived Matrix wake trails below the ascending cell.
-            if self.trail_length > 0 && lift >= 0.65 && p.cell.glyph != " " {
-                let max_trail = (lift.floor() as u8).min(self.trail_length);
-                for k in 1..=max_trail {
-                    let tr = cur_row_i + k as i32;
-                    if tr < 0 || tr >= self.rows as i32 || tr > p.cell.row as i32 {
-                        continue;
-                    }
-                    let decay = (1.0 - local_p) * (0.62 / (k as f32 + 0.35));
-                    if decay <= 0.05 {
-                        continue;
-                    }
-                    let trail_fg = bg.lerp(trail_base, decay);
-                    if trail_fg.dist_sq(bg) <= 18 {
-                        continue;
-                    }
-                    let trail_char = self.pick_trail_char(p.seed, tr as u64, k, glitch_tick);
-                    frame.place(
-                        p.cell.col,
-                        tr as u16,
-                        DrawCell {
-                            glyph: trail_char.to_string(),
-                            width: 1,
-                            fg: trail_fg,
-                            bg: None,
-                            bold: false,
-                            italic: false,
-                            priority: 1,
-                        },
-                    );
-                }
+            EffectEngine::Suction(fx) => {
+                self.sample_deform(&mut frame, fx, t, false);
+            }
+            EffectEngine::Origami(fx) => {
+                self.sample_deform(&mut frame, fx, t, false);
+            }
+            EffectEngine::Fade => {
+                self.sample_fade(&mut frame, t);
             }
         }
 
         frame
     }
 
-    fn choose_glyph(&self, p: &Particle, local_p: f32, tick: u64) -> (String, u8) {
-        if p.cell.glyph == " " {
-            return (" ".to_string(), 1);
+    fn sample_dissolve(
+        &self,
+        frame: &mut FrameBuffer,
+        field: &DissolveField,
+        glyphs: &[char],
+        t: f32,
+    ) {
+        let bg = self.theme.bg;
+
+        for cell in &self.cells {
+            match field.eval_cell(cell.col, cell.row, cell.width, t, glyphs.len()) {
+                DissolveCell::Unchanged => place_unchanged(frame, cell),
+                DissolveCell::Gone => {}
+                DissolveCell::InFlight(inflight) => {
+                    let cur_row = (f32::from(cell.row) - inflight.lift_rows).round() as i32;
+
+                    let target_tint = self.theme.tint.unwrap_or(cell.fg);
+                    let head_col = self
+                        .theme
+                        .head
+                        .unwrap_or_else(|| target_tint.lerp(Rgb::WHITE, 0.45));
+                    let trail_base = self
+                        .theme
+                        .trail
+                        .unwrap_or_else(|| target_tint.lerp(bg, 0.35));
+
+                    let mut fg = cell.fg.lerp(target_tint, inflight.tint_mix);
+                    if inflight.flash_mix > 0.0 {
+                        fg = fg.lerp(head_col, inflight.flash_mix);
+                    }
+                    fg = fg.lerp(bg, inflight.fg_fade);
+
+                    let cell_bg = cell.bg.and_then(|cbg| {
+                        let faded = cbg.lerp(bg, inflight.bg_fade);
+                        (faded.dist_sq(bg) > VISIBILITY_DIST_SQ).then_some(faded)
+                    });
+
+                    if cur_row >= 0 && cur_row < i32::from(self.rows) {
+                        let fg_visible = fg.dist_sq(bg) > VISIBILITY_DIST_SQ;
+                        if fg_visible || cell_bg.is_some() {
+                            let (glyph, width) = resolve_dissolve_glyph(
+                                &cell.glyph,
+                                cell.width,
+                                inflight.glyph,
+                                glyphs,
+                            );
+                            frame.place(
+                                cell.col,
+                                cur_row as u16,
+                                DrawCell {
+                                    glyph,
+                                    width,
+                                    fg,
+                                    bg: cell_bg,
+                                    bold: cell.bold && inflight.keep_bold,
+                                    italic: cell.italic,
+                                    priority: 2,
+                                },
+                            );
+                        }
+                    }
+
+                    if cell.glyph != " " {
+                        for trail in inflight.trails {
+                            let tr = cur_row + i32::from(trail.offset_rows);
+                            if tr < 0 || tr >= i32::from(self.rows) {
+                                continue;
+                            }
+                            let trail_fg = bg.lerp(trail_base, trail.decay);
+                            if trail_fg.dist_sq(bg) <= VISIBILITY_DIST_SQ {
+                                continue;
+                            }
+                            let (glyph, _) = resolve_dissolve_glyph("·", 1, trail.glyph, glyphs);
+                            frame.place(
+                                cell.col,
+                                tr as u16,
+                                DrawCell {
+                                    glyph,
+                                    width: 1,
+                                    fg: trail_fg,
+                                    bg: None,
+                                    bold: false,
+                                    italic: false,
+                                    priority: 1,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
         }
-        if !self.glitch {
-            // Even with glitch disabled, convert wide icons near full fade into single-cell dots
-            // only if needed; otherwise keep original glyph intact.
-            return (p.cell.glyph.clone(), p.cell.width);
+    }
+
+    fn sample_deform<F: DeformField>(
+        &self,
+        frame: &mut FrameBuffer,
+        field: &F,
+        t: f32,
+        use_ember_ramp: bool,
+    ) {
+        let bg = self.theme.bg;
+        let cols_f = f32::from(self.cols.max(1));
+        let rows_f = f32::from(self.rows.max(1));
+
+        for cell in &self.cells {
+            let (u, v) = cell_uv(cell.col, cell.row, self.cols, self.rows);
+            let s = field.sample(u, v, t);
+            if s.alpha <= 0.02 || !s.u.is_finite() || !s.v.is_finite() {
+                continue;
+            }
+
+            let out_col = (s.u * cols_f - 0.5).round() as i32;
+            let out_row = (s.v * rows_f - 0.5).round() as i32;
+            if out_col < 0
+                || out_col >= i32::from(self.cols)
+                || out_row < 0
+                || out_row >= i32::from(self.rows)
+            {
+                continue;
+            }
+
+            // Apply surface shading (e.g. Origami panels), then heat glow (Ember/CRT), then fade.
+            let mut fg = bg.lerp(cell.fg, s.shade.clamp(0.0, 1.0));
+            if s.heat > 0.01 {
+                let glow = if use_ember_ramp {
+                    Rgb::ember_glow(s.heat)
+                } else {
+                    self.theme
+                        .head
+                        .or(self.theme.tint)
+                        .unwrap_or(Rgb::WHITE)
+                        .lerp(Rgb::WHITE, 0.5)
+                };
+                fg = fg.lerp(glow, s.heat.clamp(0.0, 1.0));
+            }
+            fg = bg.lerp(fg, s.alpha.clamp(0.0, 1.0));
+
+            let cell_bg = cell.bg.and_then(|cbg| {
+                let shaded = bg.lerp(cbg, (s.shade * s.alpha).clamp(0.0, 1.0));
+                (shaded.dist_sq(bg) > VISIBILITY_DIST_SQ).then_some(shaded)
+            });
+
+            if fg.dist_sq(bg) <= VISIBILITY_DIST_SQ && cell_bg.is_none() {
+                continue;
+            }
+
+            // Dissolve wide icons cleanly into shade blocks once heavily faded or burned.
+            let (glyph, width) = if s.alpha < 0.35 && cell.glyph != " " {
+                let idx = (((1.0 - s.alpha / 0.35) * FADE_GLYPHS.len() as f32).floor() as usize)
+                    .min(FADE_GLYPHS.len() - 1);
+                (FADE_GLYPHS[idx].to_string(), 1)
+            } else {
+                let w = if cell.width == 2 && (out_col as u16) + 1 >= self.cols {
+                    1
+                } else {
+                    cell.width
+                };
+                if w == 1 && cell.width == 2 {
+                    ("·".to_string(), 1)
+                } else {
+                    (cell.glyph.clone(), w)
+                }
+            };
+
+            frame.place(
+                out_col as u16,
+                out_row as u16,
+                DrawCell {
+                    glyph,
+                    width,
+                    fg,
+                    bg: cell_bg,
+                    bold: cell.bold && s.alpha > 0.5,
+                    italic: cell.italic,
+                    priority: 2,
+                },
+            );
+        }
+    }
+
+    fn sample_fade(&self, frame: &mut FrameBuffer, t: f32) {
+        let bg = self.theme.bg;
+        let eased = ease_out_cubic(f64::from(t));
+        let fz = FadeZoom::close(eased, DEFAULT_MIN_ZOOM);
+        if fz.alpha <= 0.02 {
+            return;
         }
 
-        let h = mix64(p.seed ^ tick.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let cols_f = f32::from(self.cols.max(1));
+        let rows_f = f32::from(self.rows.max(1));
+        let zoom = fz.zoom as f32;
 
-        // Final evaporation stage: soft shade/dot dissolve.
-        if local_p > 0.74 {
-            let idx = (((local_p - 0.74) / 0.26) * (FADE_GLYPHS.len() as f32))
-                .floor()
-                .clamp(0.0, (FADE_GLYPHS.len() - 1) as f32) as usize;
-            return (FADE_GLYPHS[idx].to_string(), 1);
+        for cell in &self.cells {
+            let (u, v) = cell_uv(cell.col, cell.row, self.cols, self.rows);
+            let zu = 0.5 + (u - 0.5) * zoom;
+            let zv = 0.5 + (v - 0.5) * zoom;
+            let out_col = (zu * cols_f - 0.5).round() as i32;
+            let out_row = (zv * rows_f - 0.5).round() as i32;
+            if out_col < 0
+                || out_col >= i32::from(self.cols)
+                || out_row < 0
+                || out_row >= i32::from(self.rows)
+            {
+                continue;
+            }
+
+            let fg = bg.lerp(cell.fg, fz.alpha);
+            let cell_bg = cell.bg.and_then(|cbg| {
+                let faded = bg.lerp(cbg, fz.alpha);
+                (faded.dist_sq(bg) > VISIBILITY_DIST_SQ).then_some(faded)
+            });
+            if fg.dist_sq(bg) <= VISIBILITY_DIST_SQ && cell_bg.is_none() {
+                continue;
+            }
+
+            let width = if cell.width == 2 && (out_col as u16) + 1 >= self.cols {
+                continue;
+            } else {
+                cell.width
+            };
+
+            frame.place(
+                out_col as u16,
+                out_row as u16,
+                DrawCell {
+                    glyph: cell.glyph.clone(),
+                    width,
+                    fg,
+                    bg: cell_bg,
+                    bold: cell.bold && fz.alpha > 0.5,
+                    italic: cell.italic,
+                    priority: 2,
+                },
+            );
         }
+    }
+}
 
-        // Wide icons/emojis dissolve into single-width Matrix glyphs once lifted so all icons
-        // visibly break apart and clear away without half-cell artifacts.
-        if p.cell.width == 2 && local_p > 0.22 {
-            let ch = self.glyphs[(h as usize) % self.glyphs.len()];
-            return (ch.to_string(), 1);
+fn place_unchanged(frame: &mut FrameBuffer, cell: &GridCell) {
+    frame.place(
+        cell.col,
+        cell.row,
+        DrawCell {
+            glyph: cell.glyph.clone(),
+            width: cell.width,
+            fg: cell.fg,
+            bg: cell.bg,
+            bold: cell.bold,
+            italic: cell.italic,
+            priority: 2,
+        },
+    );
+}
+
+fn resolve_dissolve_glyph(
+    orig: &str,
+    orig_width: u8,
+    choice: DissolveGlyph,
+    glyphs: &[char],
+) -> (String, u8) {
+    if orig == " " {
+        return (" ".to_string(), 1);
+    }
+    match choice {
+        DissolveGlyph::Original => (orig.to_string(), orig_width),
+        DissolveGlyph::Matrix(idx) => {
+            if let Some(&ch) = glyphs.get(idx) {
+                (ch.to_string(), 1)
+            } else {
+                (orig.to_string(), orig_width)
+            }
         }
-
-        // Progressive Matrix shimmer probability for ASCII and single-width icons.
-        let shimmer_prob = ((local_p - 0.08) * 1.15).clamp(0.0, 0.85);
-        let roll = ((h >> 16) & 0xffff) as f32 / 65535.0;
-        if roll < shimmer_prob {
-            let ch = self.glyphs[(h as usize) % self.glyphs.len()];
+        DissolveGlyph::Evaporate(idx) => {
+            let ch = FADE_GLYPHS[idx.min(FADE_GLYPHS.len() - 1)];
             (ch.to_string(), 1)
-        } else {
-            (p.cell.glyph.clone(), p.cell.width)
         }
     }
-
-    fn pick_trail_char(&self, seed: u64, row: u64, k: u8, tick: u64) -> char {
-        let h = mix64(seed ^ row.wrapping_mul(0xbf58_476d_1ce4_e5b9) ^ (tick >> 1));
-        if k >= self.trail_length || (h & 3) == 0 {
-            FADE_GLYPHS[((k as usize) + 1).min(FADE_GLYPHS.len() - 1)]
-        } else {
-            self.glyphs[(h as usize) % self.glyphs.len()]
-        }
-    }
-}
-
-struct XorShift64(u64);
-
-impl XorShift64 {
-    fn new(seed: u64) -> Self {
-        Self(if seed == 0 {
-            0xdead_beef_cafe_babe
-        } else {
-            seed
-        })
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.0 = x;
-        x
-    }
-
-    fn next_f32(&mut self) -> f32 {
-        ((self.next_u64() >> 40) as f32) / ((1u32 << 24) as f32)
-    }
-}
-
-fn mix64(mut x: u64) -> u64 {
-    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    x ^ (x >> 31)
 }
 
 #[cfg(test)]
@@ -428,7 +521,7 @@ mod tests {
 
         let theme = ResolvedTheme::from_config(&ColorsConfig::default(), None, None);
         let anim = AnimationConfig::default();
-        let effect = MatrixUpwardEffect::new(grid, theme, &anim, 42);
+        let effect = ClearEffect::new(grid, theme, &anim, 42);
 
         let f0 = effect.sample(0.0);
         assert_eq!(f0.active_count, orig_count);
@@ -439,6 +532,42 @@ mod tests {
         let f_end = effect.sample(1.0);
         assert!(f_end.is_empty());
         assert_eq!(f_end.active_count, 0);
+    }
+
+    #[test]
+    fn all_kine_styles_match_endpoints_and_stay_in_bounds() {
+        let styles = [
+            ClearStyle::Dissolve,
+            ClearStyle::Ember,
+            ClearStyle::Crt,
+            ClearStyle::Vortex,
+            ClearStyle::Suction,
+            ClearStyle::Origami,
+            ClearStyle::Fade,
+        ];
+        let vt = "\x1b[36mHeader 🦀\x1b[0m\n\x1b[32mLine two \u{f120}\x1b[0m\n\x1b[48;2;40;50;60m badge \x1b[0m";
+        let theme = ResolvedTheme::from_config(&ColorsConfig::default(), None, None);
+
+        for style in styles {
+            let grid = parse_vt(vt, 40, 12, Rgb::WHITE, Rgb::BLACK, &AnsiPalette::default());
+            let orig = grid.cells.len();
+            let anim = AnimationConfig {
+                style,
+                ..Default::default()
+            };
+            let effect = ClearEffect::new(grid, theme, &anim, 123);
+
+            assert_eq!(effect.sample(0.0).active_count, orig, "{style:?} at t=0");
+            let mid = effect.sample(0.45);
+            for (i, slot) in mid.cells.iter().enumerate() {
+                if let Some(c) = slot {
+                    let col = (i % 40) as u16;
+                    assert!(col + u16::from(c.width) <= 40, "{style:?} out of bounds");
+                }
+            }
+            assert!(effect.sample(1.0).is_empty(), "{style:?} at t=1");
+            assert!(effect.sample(f32::NAN).is_empty(), "{style:?} at NaN");
+        }
     }
 
     #[test]
@@ -463,14 +592,14 @@ mod tests {
                 ..Default::default()
             };
 
-            let effect = MatrixUpwardEffect::new(grid, theme, &anim, 7);
+            let effect = ClearEffect::new(grid, theme, &anim, 7);
             for step in 0..=20 {
                 let t = step as f32 / 20.0;
                 let frame = effect.sample(t);
                 for (i, slot) in frame.cells.iter().enumerate() {
                     if let Some(c) = slot {
                         let col = (i % cols as usize) as u16;
-                        assert!(col + c.width as u16 <= cols);
+                        assert!(col + u16::from(c.width) <= cols);
                     }
                 }
             }

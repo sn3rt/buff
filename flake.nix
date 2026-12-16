@@ -22,7 +22,12 @@
           pname = "buff";
           version = "0.1.0";
           src = self;
-          cargoLock.lockFile = ./Cargo.lock;
+          cargoLock = {
+            lockFile = ./Cargo.lock;
+            outputHashes = {
+              "kine-0.1.0" = "sha256-fGKSu/zLSxBWP//7u5dm87T4+2StBTLwU2YNsfx1n5k=";
+            };
+          };
           nativeBuildInputs = [ pkgs.pkg-config ];
 
           meta = with pkgs.lib; {
