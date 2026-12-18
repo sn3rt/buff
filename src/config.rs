@@ -7,12 +7,13 @@ use serde::{Deserialize, Serialize};
 use crate::color::{AnsiPalette, Rgb};
 use crate::hooks::{register_hook, HookRuntime, HookSelection, HookSummary};
 
-/// Supported clear animation styles powered by `kine`.
+/// Supported clear animation styles powered by `kine` (all `AnimStyle::TRANSITIONS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ClearStyle {
     #[default]
     Dissolve,
+    Rain,
     Ember,
     Crt,
     Vortex,
@@ -23,30 +24,59 @@ pub enum ClearStyle {
 
 impl ClearStyle {
     pub fn parse(s: &str) -> Result<Self, String> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "dissolve" | "matrix" => Ok(Self::Dissolve),
-            "ember" | "burn" => Ok(Self::Ember),
-            "crt" => Ok(Self::Crt),
-            "vortex" | "swirl" => Ok(Self::Vortex),
-            "suction" | "genie" => Ok(Self::Suction),
-            "origami" | "fold" => Ok(Self::Origami),
-            "fade" => Ok(Self::Fade),
-            other => Err(format!(
-                "invalid style '{other}': expected one of dissolve, ember, crt, vortex, suction, origami, fade"
-            )),
+        let lower = s.trim().to_ascii_lowercase();
+        let aliased = match lower.as_str() {
+            "matrix" => "dissolve",
+            "burn" => "ember",
+            "swirl" => "vortex",
+            "genie" => "suction",
+            "fold" => "origami",
+            other => other,
+        };
+        if let Some(style) = kine::config::AnimStyle::from_name(aliased) {
+            if let Some(cs) = Self::from_kine(style) {
+                return Ok(cs);
+            }
+        }
+        Err(format!(
+            "invalid style '{s}': expected one of dissolve, rain, ember, crt, vortex, suction, origami, fade"
+        ))
+    }
+
+    pub const fn from_kine(style: kine::config::AnimStyle) -> Option<Self> {
+        use kine::config::AnimStyle;
+        if !style.is_transition() {
+            return None;
+        }
+        match style {
+            AnimStyle::Dissolve => Some(Self::Dissolve),
+            AnimStyle::Rain => Some(Self::Rain),
+            AnimStyle::Ember => Some(Self::Ember),
+            AnimStyle::Crt => Some(Self::Crt),
+            AnimStyle::Vortex => Some(Self::Vortex),
+            AnimStyle::Suction => Some(Self::Suction),
+            AnimStyle::Origami => Some(Self::Origami),
+            AnimStyle::Fade => Some(Self::Fade),
+            AnimStyle::Shockwave => None,
+        }
+    }
+
+    pub const fn to_kine(self) -> kine::config::AnimStyle {
+        use kine::config::AnimStyle;
+        match self {
+            Self::Dissolve => AnimStyle::Dissolve,
+            Self::Rain => AnimStyle::Rain,
+            Self::Ember => AnimStyle::Ember,
+            Self::Crt => AnimStyle::Crt,
+            Self::Vortex => AnimStyle::Vortex,
+            Self::Suction => AnimStyle::Suction,
+            Self::Origami => AnimStyle::Origami,
+            Self::Fade => AnimStyle::Fade,
         }
     }
 
     pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Dissolve => "dissolve",
-            Self::Ember => "ember",
-            Self::Crt => "crt",
-            Self::Vortex => "vortex",
-            Self::Suction => "suction",
-            Self::Origami => "origami",
-            Self::Fade => "fade",
-        }
+        self.to_kine().as_name()
     }
 }
 

@@ -1,14 +1,12 @@
-use kine::clock::ease_out_cubic;
-use kine::effects::crt::CrtCollapse;
+use kine::clock::{ease_in_out_quad, ease_out_cubic};
+use kine::config::AnimStyle;
 use kine::effects::dissolve::{
     DissolveCell, DissolveConfig, DissolveField, DissolveGlyph, FADE_GLYPHS, VISIBILITY_DIST_SQ,
 };
-use kine::effects::ember::Ember;
 use kine::effects::fade::{FadeZoom, DEFAULT_MIN_ZOOM};
-use kine::effects::origami::Origami;
+use kine::effects::rain::{Rain, RAIN_GLYPHS};
 use kine::effects::suction::Suction;
-use kine::effects::vortex::Vortex;
-use kine::effects::DeformField;
+use kine::effects::{DeformEffect, DeformField};
 use kine::hash::fold_seed;
 use kine::tui::{cell_uv, uv_to_cell};
 
@@ -127,11 +125,15 @@ enum EffectEngine {
         field: DissolveField,
         glyphs: Vec<char>,
     },
-    Ember(Ember),
-    Crt(CrtCollapse),
-    Vortex(Vortex),
-    Suction(Suction),
-    Origami(Origami),
+    Rain {
+        seed: u32,
+        duration_ms: u32,
+        glyphs: Vec<char>,
+    },
+    Deform {
+        fx: DeformEffect,
+        use_ember_ramp: bool,
+    },
     Fade,
 }
 
@@ -149,6 +151,7 @@ impl ClearEffect {
         let cols = grid.cols;
         let rows = grid.rows;
         let seed32 = fold_seed(seed);
+        let kine_style = anim.style.to_kine();
 
         let engine = match anim.style {
             ClearStyle::Dissolve => {
@@ -161,18 +164,36 @@ impl ClearEffect {
                 let field = DissolveField::new(cols, rows, 0, seed, cfg);
                 EffectEngine::Dissolve { field, glyphs }
             }
-            ClearStyle::Ember => EffectEngine::Ember(Ember {
-                seed: seed32,
-                ..Default::default()
-            }),
-            ClearStyle::Crt => EffectEngine::Crt(CrtCollapse::default()),
-            ClearStyle::Vortex => EffectEngine::Vortex(Vortex::default()),
-            ClearStyle::Suction => EffectEngine::Suction(Suction {
-                anchor: (0.5, 0.0),
-                pinch: 0.85,
-            }),
-            ClearStyle::Origami => EffectEngine::Origami(Origami::default()),
+            ClearStyle::Rain => {
+                let glyphs: Vec<char> = if anim.glyphs.is_empty() {
+                    RAIN_GLYPHS.to_vec()
+                } else {
+                    anim.glyphs.chars().collect()
+                };
+                let duration_ms = anim.duration_ms.clamp(50, u64::from(u32::MAX)) as u32;
+                EffectEngine::Rain {
+                    seed: seed32,
+                    duration_ms,
+                    glyphs,
+                }
+            }
             ClearStyle::Fade => EffectEngine::Fade,
+            ClearStyle::Suction => EffectEngine::Deform {
+                // Pull upward toward top-center for a terminal clear.
+                fx: DeformEffect::Suction(Suction {
+                    anchor: (0.5, 0.0),
+                    pinch: 0.85,
+                }),
+                use_ember_ramp: false,
+            },
+            ClearStyle::Ember | ClearStyle::Crt | ClearStyle::Vortex | ClearStyle::Origami => {
+                let fx = DeformEffect::from_style(kine_style, seed32)
+                    .expect("deform ClearStyle maps to DeformEffect");
+                EffectEngine::Deform {
+                    fx,
+                    use_ember_ramp: kine_style == AnimStyle::Ember,
+                }
+            }
         };
 
         Self {
@@ -205,20 +226,15 @@ impl ClearEffect {
             EffectEngine::Dissolve { field, glyphs } => {
                 self.sample_dissolve(&mut frame, field, glyphs, t);
             }
-            EffectEngine::Ember(fx) => {
-                self.sample_deform(&mut frame, fx, t, true);
+            EffectEngine::Rain {
+                seed,
+                duration_ms,
+                glyphs,
+            } => {
+                self.sample_rain(&mut frame, *seed, *duration_ms, glyphs, t);
             }
-            EffectEngine::Crt(fx) => {
-                self.sample_deform(&mut frame, fx, t, false);
-            }
-            EffectEngine::Vortex(fx) => {
-                self.sample_deform(&mut frame, fx, t, false);
-            }
-            EffectEngine::Suction(fx) => {
-                self.sample_deform(&mut frame, fx, t, false);
-            }
-            EffectEngine::Origami(fx) => {
-                self.sample_deform(&mut frame, fx, t, false);
+            EffectEngine::Deform { fx, use_ember_ramp } => {
+                self.sample_deform(&mut frame, fx, t, *use_ember_ramp);
             }
             EffectEngine::Fade => {
                 self.sample_fade(&mut frame, t);
@@ -317,6 +333,81 @@ impl ClearEffect {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    fn sample_rain(
+        &self,
+        frame: &mut FrameBuffer,
+        seed: u32,
+        duration_ms: u32,
+        glyphs: &[char],
+        t: f32,
+    ) {
+        let rain = Rain {
+            showing: false,
+            p: ease_in_out_quad(f64::from(t)) as f32,
+            seed,
+            elapsed_ms: (t * duration_ms as f32).round() as u32,
+        };
+
+        let cols = i32::from(self.cols);
+        let rows = i32::from(self.rows);
+        let bg = self.theme.bg;
+        let accent = self.theme.tint.unwrap_or(Rgb::MATRIX_GREEN);
+        let head_col = self
+            .theme
+            .head
+            .unwrap_or_else(|| accent.lerp(Rgb::WHITE, 0.55));
+        let trail_col = self.theme.trail.unwrap_or(accent);
+        let palette = [accent, trail_col];
+
+        // Precompute visible row starts per column for intact cells below the wiping rain head.
+        let mut visible_start = vec![0i32; self.cols as usize];
+        for c in 0..cols {
+            visible_start[c as usize] = rain.visible_rows(c, rows).start;
+        }
+
+        // Draw surviving original cells below each column's rain curtain.
+        for cell in &self.cells {
+            if i32::from(cell.row) >= visible_start[cell.col as usize] {
+                place_unchanged(frame, cell);
+            }
+        }
+
+        // Draw falling Matrix rain trails wiping down across every column.
+        for c in 0..cols {
+            for rc in rain.trail_cells(c, rows, palette.len(), glyphs.len()) {
+                let Some(rg) = rc.glyph else {
+                    continue;
+                };
+                if rc.row < 0 || rc.row >= rows {
+                    continue;
+                }
+                let col_rgb = palette[rc.color_idx % palette.len()];
+                let base_fg = head_col.lerp(col_rgb, rg.head_mix);
+                let fg = bg.lerp(base_fg, rg.alpha);
+                if fg.dist_sq(bg) <= VISIBILITY_DIST_SQ {
+                    continue;
+                }
+                let ch = glyphs
+                    .get(rg.glyph_idx)
+                    .copied()
+                    .unwrap_or(RAIN_GLYPHS[rg.glyph_idx % RAIN_GLYPHS.len()]);
+                frame.place(
+                    c as u16,
+                    rc.row as u16,
+                    DrawCell {
+                        glyph: ch.to_string(),
+                        width: 1,
+                        fg,
+                        bg: None,
+                        bold: rg.is_head,
+                        italic: false,
+                        priority: 2,
+                    },
+                );
             }
         }
     }
@@ -520,20 +611,14 @@ mod tests {
     }
 
     #[test]
-    fn all_kine_styles_match_endpoints_and_stay_in_bounds() {
-        let styles = [
-            ClearStyle::Dissolve,
-            ClearStyle::Ember,
-            ClearStyle::Crt,
-            ClearStyle::Vortex,
-            ClearStyle::Suction,
-            ClearStyle::Origami,
-            ClearStyle::Fade,
-        ];
+    fn all_kine_transition_styles_match_endpoints_and_stay_in_bounds() {
         let vt = "\x1b[36mHeader 🦀\x1b[0m\n\x1b[32mLine two \u{f120}\x1b[0m\n\x1b[48;2;40;50;60m badge \x1b[0m";
         let theme = ResolvedTheme::from_config(&ColorsConfig::default(), None, None);
 
-        for style in styles {
+        // Verify every `kine::config::AnimStyle::TRANSITIONS` style is supported by `buff`.
+        for kine_style in AnimStyle::TRANSITIONS {
+            let style = ClearStyle::from_kine(kine_style)
+                .unwrap_or_else(|| panic!("buff missing transition style {kine_style:?}"));
             let grid = parse_vt(vt, 40, 12, Rgb::WHITE, Rgb::BLACK, &AnsiPalette::default());
             let orig = grid.cells.len();
             let anim = AnimationConfig {
@@ -544,6 +629,7 @@ mod tests {
 
             assert_eq!(effect.sample(0.0).active_count, orig, "{style:?} at t=0");
             let mid = effect.sample(0.45);
+            assert!(mid.active_count > 0, "{style:?} should be active midway");
             for (i, slot) in mid.cells.iter().enumerate() {
                 if let Some(c) = slot {
                     let col = (i % 40) as u16;
@@ -553,6 +639,8 @@ mod tests {
             assert!(effect.sample(1.0).is_empty(), "{style:?} at t=1");
             assert!(effect.sample(f32::NAN).is_empty(), "{style:?} at NaN");
         }
+        // Pulse-only Shockwave must be rejected as a clear style.
+        assert!(ClearStyle::parse("shockwave").is_err());
     }
 
     #[test]

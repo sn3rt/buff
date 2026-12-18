@@ -17,8 +17,9 @@ A fast, Rust-based animated `clear` command that captures your live terminal scr
     - [`examples/hooks/tmux.lua`](examples/hooks/tmux.lua) — `tmux capture-pane -p -e -t "$TMUX_PANE"`.
     - [`examples/hooks/kitty.lua`](examples/hooks/kitty.lua) — `$KITTY_LISTEN_ON` Unix/TCP socket with `kitten @ get-text` fallback + graphics `post_clear`.
 - **External piping (`--stdin`)**: feed VT/ANSI output from any external script or language (`my-capture-tool | buff --stdin`).
-- **Multiple clear animation styles powered by [kine](https://github.com/sn3rt/kine)**:
+- **Multiple clear animation styles powered by [kine](https://github.com/sn3rt/kine)** (all `AnimStyle::TRANSITIONS`):
   - `dissolve` *(default)* — staggered upward Matrix pull, ignition flash, shimmer, fading wake trails, and clean wide-icon dissolution.
+  - `rain` — falling Matrix rain curtain wiping down across the screen.
   - `ember` — noise-driven upward burn with glowing blackbody ember rims.
   - `crt` — two-stage CRT power-off scanline & dot collapse.
   - `vortex` — inward radial swirl collapse.
@@ -129,7 +130,7 @@ my-terminal-capture-script | buff --stdin
 buff [OPTIONS] [COMMAND]
 
 Options:
-  -s, --style <STYLE>        Clear animation style: dissolve, ember, crt, vortex, suction, origami, fade
+  -s, --style <STYLE>        Clear animation style: dissolve, rain, ember, crt, vortex, suction, origami, fade
   -d, --duration <MS>        Animation duration in ms (default: 550)
   -f, --fps <FPS>            Target frame rate (default: 60)
   -x, --keep-scrollback      Preserve scrollback buffer

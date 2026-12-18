@@ -18,7 +18,7 @@ pub struct Cli {
 
 #[derive(Debug, Args, Default)]
 pub struct RunOptions {
-    /// Animation style powered by kine (dissolve, ember, crt, vortex, suction, origami, fade).
+    /// Animation style powered by kine (dissolve, rain, ember, crt, vortex, suction, origami, fade).
     #[arg(short = 's', long = "style", value_name = "STYLE")]
     pub style: Option<String>,
 
